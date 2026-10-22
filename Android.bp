@@ -1,0 +1,76 @@
+/*
+ * Copyright (C) 2026 The AviumUI Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Shared API between SystemUI (SmartSidebarManager) and the sidebar app.
+// Kept outside frameworks/base so that it does not change the framework API
+// surface; it is compiled as a static java library into both the SystemUI and
+// the AviumSmartSidebar modules.
+java_library {
+    name: "smart-sidebar-api",
+
+    srcs: [
+        "aidl/**/*.aidl",
+        "aidl/**/*.java",
+    ],
+
+    aidl: {
+        local_include_dirs: ["aidl"],
+    },
+
+    // Platform build: the shared config helper reads the master switch from a system property.
+    visibility: [
+        "//frameworks/base/packages/SystemUI:__subpackages__",
+        "//packages/apps/AviumSmartSidebar:__subpackages__",
+    ],
+}
+
+android_app {
+    name: "AviumSmartSidebar",
+
+    srcs: [
+        "src/**/*.java",
+        "src/**/*.kt",
+    ],
+
+    manifest: "AndroidManifest.xml",
+    resource_dirs: ["res"],
+
+    platform_apis: true,
+    system_ext_specific: true,
+    certificate: "platform",
+    privileged: true,
+
+    static_libs: [
+        "smart-sidebar-api",
+        "kotlin-stdlib",
+    ],
+
+    required: ["privapp_whitelist_org.avium.smartsidebar"],
+
+    // Keep the code readable in stack traces: no R8 for now.
+    optimize: {
+        enabled: false,
+    },
+}
+
+prebuilt_etc {
+    name: "privapp_whitelist_org.avium.smartsidebar",
+
+    system_ext_specific: true,
+    sub_dir: "permissions",
+    src: "privapp_whitelist_org.avium.smartsidebar.xml",
+    filename_from_src: true,
+}

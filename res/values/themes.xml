@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 The AviumUI Project
+     Licensed under the Apache License, Version 2.0 (the "License"); -->
+<resources>
+    <!-- Translucent sheet used by the app picker so that the window blur behind shows through,
+         matching the quick settings shade / app drawer look. -->
+    <style name="Theme.AviumSidebar.Blurred" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:colorAccent">#FF4F6FFF</item>
+    </style>
+
+    <!-- Panel surfaces: colours come from the DayNight theme at runtime, like the AviumUI app
+         pickers do (theme.resolveAttribute(android.R.attr.colorBackground / textColorPrimary)). -->
+    <style name="Theme.AviumSidebar.Panel" parent="@android:style/Theme.DeviceDefault.DayNight" />
+</resources>

@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     Copyright (C) 2026 The AviumUI Project
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="org.avium.smartsidebar">
+
+    <!-- Overlay windows: the side panel and the drag preview. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Keeps the panel visible when SystemUI asks for overlays to be hidden (shade). -->
+    <uses-permission android:name="android.permission.SYSTEM_APPLICATION_OVERLAY" />
+    <uses-permission android:name="com.android.systemui.permission.LAUNCH_BUBBLE" />
+
+    <!-- Listing launchable activities. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <!-- Per-user configuration lives in Settings.System. -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+
+    <!-- Multi user / work profile support. -->
+    <uses-permission android:name="android.permission.INTERACT_ACROSS_USERS_FULL" />
+    <uses-permission android:name="android.permission.ACCESS_HIDDEN_PROFILES_FULL" />
+    <uses-permission android:name="android.permission.QUERY_USERS" />
+
+    <!-- Launching other applications into mini windows from an overlay. -->
+    <uses-permission android:name="android.permission.MANAGE_ACTIVITY_TASKS" />
+    <uses-permission android:name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
+    <uses-permission android:name="android.permission.STATUS_BAR_SERVICE" />
+
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Signature permission guarding the bound service. -->
+    <permission
+        android:name="org.avium.smartsidebar.permission.CONTROL_SIDEBAR"
+        android:protectionLevel="signature" />
+
+    <application
+        android:allowBackup="false"
+        android:directBootAware="true"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.DeviceDefault.DayNight">
+
+        <receiver
+            android:name=".DebugReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.avium.smartsidebar.DEBUG_OPEN" />
+                <action android:name="org.avium.smartsidebar.DEBUG_COLLAPSE" />
+                <action android:name="org.avium.smartsidebar.DEBUG_LAUNCH" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".SidebarService"
+            android:exported="true"
+            android:permission="org.avium.smartsidebar.permission.CONTROL_SIDEBAR">
+            <intent-filter>
+                <action android:name="org.avium.smartsidebar.BIND" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name=".AppPickerActivity"
+            android:exported="true"
+            android:label="@string/manage_apps_title"
+            android:theme="@style/Theme.AviumSidebar.Blurred" />
+
+        <activity
+            android:name=".SidebarSettingsActivity"
+            android:exported="true"
+            android:label="@string/settings_title"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.NOTIFICATION_PREFERENCES" />
+            </intent-filter>
+        </activity>
+
+    </application>
+</manifest>
