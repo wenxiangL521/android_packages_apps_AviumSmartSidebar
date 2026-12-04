@@ -26,6 +26,7 @@ import android.os.UserHandle
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -52,7 +53,17 @@ class SidebarSettingsActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(24))
         }
-        val scroll = ScrollView(this).apply { addView(content) }
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            setOnApplyWindowInsetsListener { view, insets ->
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
+            addView(content)
+        }
         setContentView(scroll)
         buildUi()
     }
@@ -93,15 +104,6 @@ class SidebarSettingsActivity : Activity() {
             formatter = { getString(R.string.value_ms, it) }
         ) { SmartSidebarConfig.setHoldDelayMs(contentResolver, userId, it) })
 
-        content.addView(slider(
-            title = getString(R.string.window_width_title),
-            summary = getString(R.string.window_width_summary),
-            min = SmartSidebarConfig.MIN_WINDOW_WIDTH_PERMILLE,
-            max = SmartSidebarConfig.MAX_WINDOW_WIDTH_PERMILLE,
-            value = SmartSidebarConfig.getWindowWidthPermille(contentResolver, userId),
-            formatter = { getString(R.string.value_percent, it / 10) }
-        ) { SmartSidebarConfig.setWindowWidthPermille(contentResolver, userId, it) })
-
         content.addView(toggle(
             title = getString(R.string.landscape_title),
             summary = getString(R.string.landscape_summary),
@@ -113,12 +115,6 @@ class SidebarSettingsActivity : Activity() {
             summary = getString(R.string.animations_summary),
             checked = SmartSidebarConfig.isAnimationsEnabled(contentResolver, userId)
         ) { SmartSidebarConfig.setAnimationsEnabled(contentResolver, userId, it) })
-
-        content.addView(toggle(
-            title = getString(R.string.game_mode_title),
-            summary = getString(R.string.game_mode_summary),
-            checked = SmartSidebarConfig.isGameModeEnabled(contentResolver, userId)
-        ) { SmartSidebarConfig.setGameModeEnabled(contentResolver, userId, it) })
 
         content.addView(sectionHeader(getString(R.string.section_manage)))
         content.addView(row(

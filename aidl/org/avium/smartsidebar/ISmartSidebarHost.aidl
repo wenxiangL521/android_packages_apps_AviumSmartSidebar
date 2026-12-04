@@ -17,14 +17,12 @@
 package org.avium.smartsidebar;
 
 import android.content.ComponentName;
-import android.graphics.Rect;
 
 /**
  * Callbacks from the sidebar app back to SystemUI.
  *
- * <p>Anything that needs to leave the sidebar app process (starting a mini window, entering
- * split screen) goes through here, because only SystemUI has the privileges / WM Shell
- * handles required for those operations.
+ * <p>Operations that require WM Shell handles (such as entering split screen) go through here,
+ * because only SystemUI owns the Shell SplitScreen controller.
  */
 interface ISmartSidebarHost {
     /** The panel became visible. */
@@ -34,19 +32,13 @@ interface ISmartSidebarHost {
     void onPanelHidden();
 
     /**
-     * Requests a mini window ({@code WINDOWING_MODE_MINI_WINDOW_EXT}) launch.
-     *
-     * @param bounds requested launch bounds in screen coordinates, may be null
-     */
-    void onRequestMiniWindow(in ComponentName component, in Rect bounds, int userId);
-
-    /**
      * Requests split screen with the given application.
      *
-     * @param side {@link SmartSidebarContract#SPLIT_SIDE_LEFT} or
-     *             {@link SmartSidebarContract#SPLIT_SIDE_RIGHT}
+     * @param side   {@link SmartSidebarContract#SPLIT_SIDE_LEFT} or
+     *               {@link SmartSidebarContract#SPLIT_SIDE_RIGHT}
+     * @param userId profile user ID that owns {@code component}
      */
-    void onRequestSplit(in ComponentName component, int side);
+    void onRequestSplit(in ComponentName component, int side, int userId);
 
     /** Reports an error to SystemUI for logging / debugging. */
     void onError(int code, String message);

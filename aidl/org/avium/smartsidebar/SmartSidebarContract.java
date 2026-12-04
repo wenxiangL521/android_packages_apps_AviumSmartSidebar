@@ -38,17 +38,6 @@ public final class SmartSidebarContract {
     public static final ComponentName SERVICE_SIDEBAR = new ComponentName(
             PACKAGE_SIDEBAR, "org.avium.smartsidebar.SidebarService");
 
-    /**
-     * Fallback trigger used by PhoneWindowManager when the injected long-swipe BACK key reaches
-     * policy before SystemUI had a chance to open the panel. SystemUI de-duplicates this against
-     * the primary EdgeBackGestureHandler path.
-     */
-    public static final String ACTION_OPEN_FROM_GESTURE =
-            "com.android.systemui.action.SMART_SIDEBAR_OPEN";
-
-    public static final String EXTRA_LEFT = "left";
-    public static final String EXTRA_Y = "y";
-
     /** Launch modes for {@link ISmartSidebar#launchApplication}. */
     public static final int MODE_FLOATING = 0;
     public static final int MODE_SPLIT_LEFT = 1;

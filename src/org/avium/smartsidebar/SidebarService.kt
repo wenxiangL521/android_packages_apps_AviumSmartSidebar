@@ -93,7 +93,7 @@ class SidebarService : Service() {
     }
 
     override fun onDestroy() {
-        controller.shutdown()
+        controller.destroy()
         sController = null
         super.onDestroy()
     }

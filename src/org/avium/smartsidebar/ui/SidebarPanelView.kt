@@ -16,64 +16,84 @@
 
 package org.avium.smartsidebar.ui
 
+import android.animation.ValueAnimator
 import android.content.Context
-import android.view.ContextThemeWrapper
-import android.util.Log
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Rect
+import android.graphics.Paint
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.SystemClock
+import android.util.Log
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowInsets
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextView
-import android.graphics.drawable.Drawable
 import org.avium.smartsidebar.R
 import org.avium.smartsidebar.util.SidebarApps
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.min
 
 /**
- * The side panel itself: a narrow rounded column of application icons.
+ * Full-screen overlay root hosting the rounded side panel column and the drag-to-split preview.
  *
- * <p>The panel is hosted in a {@code TYPE_APPLICATION_OVERLAY} window sized exactly to the column,
- * so that touches outside of it reach the app below. When the user drags an icon the controller
- * expands the window to full screen (an ongoing input stream cannot be handed over to a different
- * window), which turns this same view into the drag surface.
+ * <p>Tapping an icon launches the app in the configured popup mode (mini window / bubble). Long
+ * pressing an icon and dragging it outside the panel highlights the target split half (top/bottom
+ * in portrait, left/right in landscape); dropping back onto the panel cancels the drag.
  */
 class SidebarPanelView(
     context: Context,
     private val isLeft: Boolean
 ) : FrameLayout(context) {
 
-    private val TAG = "SidebarPanelView"
-    private var blurDrawable: android.graphics.drawable.Drawable? = null
-
-    /** The region the icon was dropped on. */
-    enum class Zone { NONE, FLOATING, SPLIT_LEFT, SPLIT_RIGHT, REMOVE }
-
-    /** A drop request: zone plus the floating bounds when the zone is {@link #FLOATING}. */
-    data class DropResult(val zone: Zone, val bounds: Rect?)
+    /** Target split half when dropping a dragged icon outside the panel. */
+    enum class SplitZone { NONE, TOP_OR_LEFT, BOTTOM_OR_RIGHT }
 
     var onAppClicked: ((SidebarApps.App) -> Unit)? = null
     var onEditClicked: (() -> Unit)? = null
     var onDismissRequested: (() -> Unit)? = null
-    /** Outside touch only: when the panel was opened by a gesture, the same finger's release can
-     *  still produce an ACTION_OUTSIDE, which must not dismiss the panel immediately. */
-    var onOutsideTouched: (() -> Unit)? = null
-    var onDragStart: (() -> Unit)? = null
-    var onDragEnd: (() -> Unit)? = null
-    var onDrop: ((SidebarApps.App, DropResult) -> Unit)? = null
+    var onSplitDrop: ((SidebarApps.App, SplitZone) -> Unit)? = null
+
+    private var blurDrawable: Drawable? = null
+    private var slideAnimator: ValueAnimator? = null
+    private var shownAtUptime = 0L
+
+    private var safeInsetLeft = 0
+    private var safeInsetTop = 0
+    private var safeInsetRight = 0
+    private var safeInsetBottom = 0
+
+    /** Holds the icons; excess items scroll vertically inside [iconScroll]. */
+    private val iconColumn = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+    }
+
+    private val iconScroll = MaxHeightScrollView(context).apply {
+        isVerticalScrollBarEnabled = false
+        overScrollMode = View.OVER_SCROLL_NEVER
+        isFillViewport = false
+        addView(iconColumn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        layoutParams = LinearLayout.LayoutParams(
+            LayoutParams.WRAP_CONTENT,
+            LayoutParams.WRAP_CONTENT
+        ).apply { gravity = Gravity.CENTER_HORIZONTAL }
+    }
 
     private val column = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -89,35 +109,11 @@ class SidebarPanelView(
                 blurDrawable = null
             }
         })
-        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            gravity = (if (isLeft) Gravity.START else Gravity.END) or Gravity.CENTER_VERTICAL
-        }
+        addView(iconScroll)
     }
 
-    /** Holds the icons; only [MAX_VISIBLE_ITEMS] are visible at once, the rest scroll. */
-    private val iconColumn = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
-    }
-
-    private val iconScroll = ScrollView(context).apply {
-        isVerticalScrollBarEnabled = false
-        overScrollMode = View.OVER_SCROLL_NEVER
-        isFillViewport = false
-        addView(iconColumn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        val visibleItems = if (resources.configuration.orientation ==
-            Configuration.ORIENTATION_LANDSCAPE) LANDSCAPE_VISIBLE_ITEMS else MAX_VISIBLE_ITEMS
-        layoutParams = LinearLayout.LayoutParams(
-            LayoutParams.WRAP_CONTENT,
-            dp(ITEM_SIZE_DP + 2) * visibleItems
-        ).apply { gravity = Gravity.CENTER_HORIZONTAL }
-    }
-
+    private val splitHighlight = View(context)
     private val dragPreview = ImageView(context)
-    private val leftHighlight = View(context)
-    private val rightHighlight = View(context)
-    private val floatingPreview = View(context)
-    private var floatingBounds: Rect? = null
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
@@ -126,31 +122,46 @@ class SidebarPanelView(
 
     private var dragging = false
     private var dragApp: SidebarApps.App? = null
+    private var activeSplitZone = SplitZone.NONE
 
     init {
-        column.addView(iconScroll)
-        addView(column)
         isClickable = true
         setUpDragLayer()
+        val columnLp = LayoutParams(
+            LayoutParams.WRAP_CONTENT,
+            LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = (if (isLeft) Gravity.START else Gravity.END) or Gravity.CENTER_VERTICAL
+            marginStart = dp(2)
+            marginEnd = dp(2)
+        }
+        addView(column, columnLp)
+        // Drag preview sits above the panel column so the dragged icon stays visible everywhere.
+        dragPreview.visibility = GONE
+        addView(dragPreview, LayoutParams(dp(56), dp(56)))
+
+        setOnApplyWindowInsetsListener { _, insets ->
+            val safe = insets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
+            safeInsetLeft = safe.left
+            safeInsetTop = safe.top
+            safeInsetRight = safe.right
+            safeInsetBottom = safe.bottom
+            val lp = column.layoutParams as LayoutParams
+            lp.leftMargin = safe.left + dp(2)
+            lp.rightMargin = safe.right + dp(2)
+            lp.topMargin = safe.top
+            lp.bottomMargin = safe.bottom
+            column.layoutParams = lp
+            updateScrollMaxHeight()
+            insets
+        }
     }
 
     // ------------------------------------------------------------------------------------
     // Public API
     // ------------------------------------------------------------------------------------
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val visibleItems = if (resources.configuration.orientation ==
-            Configuration.ORIENTATION_LANDSCAPE) LANDSCAPE_VISIBLE_ITEMS else MAX_VISIBLE_ITEMS
-        val contentHeight = dp(ITEM_SIZE_DP + 2) * min(visibleItems, iconColumn.childCount)
-        val availableHeight = if (MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
-            (MeasureSpec.getSize(heightMeasureSpec) - column.paddingTop - column.paddingBottom)
-                .coerceAtLeast(0)
-        } else {
-            contentHeight
-        }
-        iconScroll.layoutParams.height = min(contentHeight, availableHeight)
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-    }
 
     fun bind(apps: List<SidebarApps.App>) {
         iconColumn.removeAllViews()
@@ -159,38 +170,61 @@ class SidebarPanelView(
         }
         // The add button is the last entry of the list: scroll to the bottom to reach it.
         iconColumn.addView(buildEditButton())
+        updateScrollMaxHeight()
+    }
+
+    fun markShown(animate: Boolean) {
+        shownAtUptime = SystemClock.uptimeMillis()
+        slideAnimator?.cancel()
+        if (!animate) {
+            column.translationX = 0f
+            return
+        }
+        val widthPx = column.width.takeIf { it > 0 } ?: dp(PANEL_WIDTH_DP)
+        val slide = if (isLeft) -widthPx.toFloat() else widthPx.toFloat()
+        column.translationX = slide
+        slideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = PANEL_SLIDE_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { animation ->
+                column.translationX = slide * (1f - animation.animatedFraction)
+            }
+            start()
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (h != oldh) {
+            updateScrollMaxHeight()
+        }
+    }
+
+    private fun updateScrollMaxHeight() {
+        val visibleItems = if (resources.configuration.orientation ==
+            Configuration.ORIENTATION_LANDSCAPE
+        ) LANDSCAPE_VISIBLE_ITEMS else MAX_VISIBLE_ITEMS
+        val desired = dp(ITEM_SIZE_DP + 2) * visibleItems
+        val viewportHeight = if (height > 0) height else resources.displayMetrics.heightPixels
+        val available = (viewportHeight - safeInsetTop - safeInsetBottom -
+            column.paddingTop - column.paddingBottom - dp(16)).coerceAtLeast(dp(ITEM_SIZE_DP))
+        iconScroll.maxHeightPx = min(desired, available)
     }
 
     // ------------------------------------------------------------------------------------
-    // Drag layer
+    // Drag-to-split layer
     // ------------------------------------------------------------------------------------
 
     private fun setUpDragLayer() {
         val accent = resolveThemeColor(android.R.attr.colorAccent, 0xFF4F6FFF.toInt())
-        val bandColor = (accent and 0x00FFFFFF) or (0x4D shl 24)
-        for (view in listOf(leftHighlight, rightHighlight)) {
-            view.setBackgroundColor(bandColor)
-            view.visibility = GONE
-            addView(view, LayoutParams(0, LayoutParams.MATCH_PARENT))
-        }
-        (leftHighlight.layoutParams as LayoutParams).apply {
-            gravity = Gravity.TOP or Gravity.START
-        }
-        (rightHighlight.layoutParams as LayoutParams).apply {
-            gravity = Gravity.TOP or Gravity.END
-        }
-
-        floatingPreview.background = GradientDrawable().apply {
+        splitHighlight.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(12).toFloat()
-            setColor((accent and 0x00FFFFFF) or (0x1F shl 24))
+            cornerRadius = dp(20).toFloat()
+            setColor((accent and 0x00FFFFFF) or (0x2E shl 24))
             setStroke(dp(2), (accent and 0x00FFFFFF) or (0xCC shl 24))
         }
-        floatingPreview.visibility = GONE
-        addView(floatingPreview, LayoutParams(0, 0))
-
-        dragPreview.visibility = GONE
-        addView(dragPreview, LayoutParams(dp(56), dp(56)))
+        splitHighlight.visibility = GONE
+        addView(splitHighlight, LayoutParams(0, 0, Gravity.TOP or Gravity.START))
     }
 
     private fun startDrag() {
@@ -198,14 +232,23 @@ class SidebarPanelView(
         val app = findAppAt(downX, downY) ?: return
         dragging = true
         dragApp = app
-        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-        onDragStart?.invoke()
+        activeSplitZone = SplitZone.NONE
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        cancelChildTouch()
 
+        column.alpha = 0.45f
         dragPreview.setImageDrawable(app.icon)
         dragPreview.visibility = VISIBLE
         dragPreview.alpha = 0.9f
         moveDragPreview(downX, downY)
         updateDragState(downX, downY)
+    }
+
+    private fun cancelChildTouch() {
+        val now = SystemClock.uptimeMillis()
+        val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, downX, downY, 0)
+        super.dispatchTouchEvent(cancel)
+        cancel.recycle()
     }
 
     private fun updateDrag(x: Float, y: Float) {
@@ -214,124 +257,127 @@ class SidebarPanelView(
     }
 
     private fun moveDragPreview(x: Float, y: Float) {
-        dragPreview.translationX = x - dragPreview.width / 2f
-        dragPreview.translationY = y - dragPreview.height / 2f
+        val halfW = (if (dragPreview.width > 0) dragPreview.width else dp(56)) / 2f
+        val halfH = (if (dragPreview.height > 0) dragPreview.height else dp(56)) / 2f
+        dragPreview.translationX = x - halfW
+        dragPreview.translationY = y - halfH
     }
 
     private fun updateDragState(x: Float, y: Float) {
-        val screenWidth = resources.displayMetrics.widthPixels.toFloat()
-        val screenHeight = resources.displayMetrics.heightPixels.toFloat()
-        val band = screenWidth * SPLIT_EDGE_FRACTION
-
-        val zone = when {
-            x < band -> Zone.SPLIT_LEFT
-            x > screenWidth - band -> Zone.SPLIT_RIGHT
-            y > screenHeight * 0.06f && y < screenHeight * 0.94f -> Zone.FLOATING
-            else -> Zone.NONE
+        val zone = resolveSplitZone(x, y)
+        if (zone == activeSplitZone && (zone == SplitZone.NONE) == (splitHighlight.visibility == GONE)) {
+            return
+        }
+        activeSplitZone = zone
+        if (zone == SplitZone.NONE) {
+            splitHighlight.visibility = GONE
+            return
         }
 
-        leftHighlight.visibility = if (zone == Zone.SPLIT_LEFT) VISIBLE else GONE
-        rightHighlight.visibility = if (zone == Zone.SPLIT_RIGHT) VISIBLE else GONE
-        if (zone == Zone.SPLIT_LEFT || zone == Zone.SPLIT_RIGHT) {
-            leftHighlight.layoutParams = (leftHighlight.layoutParams as LayoutParams).apply {
-                width = band.toInt()
-            }
-            rightHighlight.layoutParams = (rightHighlight.layoutParams as LayoutParams).apply {
-                width = band.toInt()
-            }
-            leftHighlight.requestLayout()
-            rightHighlight.requestLayout()
-        }
+        val screenW = if (width > 0) width else resources.displayMetrics.widthPixels
+        val screenH = if (height > 0) height else resources.displayMetrics.heightPixels
+        val margin = dp(SPLIT_PREVIEW_MARGIN_DP)
+        val halfGap = dp(SPLIT_PREVIEW_GAP_DP) / 2
+        val usableLeft = safeInsetLeft + margin
+        val usableTop = safeInsetTop + margin
+        val usableRight = (screenW - safeInsetRight - margin).coerceAtLeast(usableLeft + 1)
+        val usableBottom = (screenH - safeInsetBottom - margin).coerceAtLeast(usableTop + 1)
+        val landscape = screenW > screenH
 
-        if (zone == Zone.FLOATING) {
-            val bounds = floatingBoundsFor(x, y, screenWidth, screenHeight)
-            floatingBounds = bounds
-            floatingPreview.visibility = VISIBLE
-            floatingPreview.layoutParams = (floatingPreview.layoutParams as LayoutParams).apply {
-                width = bounds.width()
-                height = bounds.height()
-                leftMargin = bounds.left
-                topMargin = bounds.top
+        val left: Int
+        val top: Int
+        val right: Int
+        val bottom: Int
+        if (landscape) {
+            val midX = (usableLeft + usableRight) / 2
+            top = usableTop
+            bottom = usableBottom
+            if (zone == SplitZone.TOP_OR_LEFT) {
+                left = usableLeft
+                right = (midX - halfGap).coerceAtLeast(left + 1)
+            } else {
+                left = (midX + halfGap).coerceAtMost(usableRight - 1)
+                right = usableRight
             }
-            floatingPreview.requestLayout()
         } else {
-            floatingPreview.visibility = GONE
-            floatingBounds = null
+            val midY = (usableTop + usableBottom) / 2
+            left = usableLeft
+            right = usableRight
+            if (zone == SplitZone.TOP_OR_LEFT) {
+                top = usableTop
+                bottom = (midY - halfGap).coerceAtLeast(top + 1)
+            } else {
+                top = (midY + halfGap).coerceAtMost(usableBottom - 1)
+                bottom = usableBottom
+            }
+        }
+
+        val lp = splitHighlight.layoutParams as LayoutParams
+        lp.width = right - left
+        lp.height = bottom - top
+        lp.leftMargin = left
+        lp.topMargin = top
+        splitHighlight.layoutParams = lp
+        splitHighlight.visibility = VISIBLE
+    }
+
+    private fun resolveSplitZone(x: Float, y: Float): SplitZone {
+        if (isInsideColumn(x, y)) {
+            return SplitZone.NONE
+        }
+        val screenW = (if (width > 0) width else resources.displayMetrics.widthPixels).toFloat()
+        val screenH = (if (height > 0) height else resources.displayMetrics.heightPixels).toFloat()
+        return if (screenW > screenH) {
+            if (x < screenW / 2f) SplitZone.TOP_OR_LEFT else SplitZone.BOTTOM_OR_RIGHT
+        } else {
+            if (y < screenH / 2f) SplitZone.TOP_OR_LEFT else SplitZone.BOTTOM_OR_RIGHT
         }
     }
 
     private fun finishDrag(x: Float, y: Float) {
         val app = dragApp
-        val result = resolveDrop(x, y)
+        val zone = resolveSplitZone(x, y)
         cleanupDrag()
-        onDragEnd?.invoke()
-        if (app != null && result.zone != Zone.NONE) {
-            onDrop?.invoke(app, result)
-        } else {
-            onDismissRequested?.invoke()
-        }
-    }
-
-    private fun resolveDrop(x: Float, y: Float): DropResult {
-        if (isInsideColumn(x, y)) {
-            return DropResult(Zone.REMOVE, null)
-        }
-        val screenWidth = resources.displayMetrics.widthPixels.toFloat()
-        val screenHeight = resources.displayMetrics.heightPixels.toFloat()
-        val band = screenWidth * SPLIT_EDGE_FRACTION
-        return when {
-            x < band -> DropResult(Zone.SPLIT_LEFT, null)
-            x > screenWidth - band -> DropResult(Zone.SPLIT_RIGHT, null)
-            y > screenHeight * 0.06f && y < screenHeight * 0.94f ->
-                DropResult(Zone.FLOATING, floatingBoundsFor(x, y, screenWidth, screenHeight))
-            else -> DropResult(Zone.NONE, null)
+        if (app != null && zone != SplitZone.NONE) {
+            onSplitDrop?.invoke(app, zone)
         }
     }
 
     private fun cancelDrag() {
         cleanupDrag()
-        onDragEnd?.invoke()
-        onDismissRequested?.invoke()
     }
 
     private fun cleanupDrag() {
         dragging = false
         dragApp = null
+        activeSplitZone = SplitZone.NONE
+        column.alpha = 1f
         dragPreview.visibility = GONE
-        leftHighlight.visibility = GONE
-        rightHighlight.visibility = GONE
-        floatingPreview.visibility = GONE
-        floatingBounds = null
+        splitHighlight.visibility = GONE
     }
 
     private fun isInsideColumn(x: Float, y: Float): Boolean {
-        val rect = Rect()
-        column.getHitRect(rect)
-        return rect.contains(x.toInt(), y.toInt())
+        val left = column.left + column.translationX
+        val top = column.top + column.translationY
+        return x >= left && x <= left + column.width &&
+            y >= top && y <= top + column.height
     }
 
-    private fun floatingBoundsFor(
-        x: Float,
-        y: Float,
-        screenWidth: Float,
-        screenHeight: Float
-    ): Rect {
-        val width = (screenWidth * FLOATING_WIDTH_FRACTION).toInt()
-        val height = min((width * 9 / 16f).toInt(), (screenHeight * 0.8f).toInt())
-        var left = (x - width / 2f).toInt()
-        var top = (y - height / 2f).toInt()
-        left = max(dp(8), min(left, screenWidth.toInt() - width - dp(8)))
-        top = max(dp(8), min(top, screenHeight.toInt() - height - dp(8)))
-        return Rect(left, top, left + width, top + height)
-    }
-
+    /** Resolves which scrolled icon in [iconColumn] sits under the given local coordinates. */
     private fun findAppAt(x: Float, y: Float): SidebarApps.App? {
-        for (index in 0 until column.childCount) {
-            val child = column.getChildAt(index)
+        if (!isInsideColumn(x, y)) return null
+        val panelLoc = IntArray(2)
+        val childLoc = IntArray(2)
+        getLocationInWindow(panelLoc)
+        val winX = x + panelLoc[0]
+        val winY = y + panelLoc[1]
+        for (index in 0 until iconColumn.childCount) {
+            val child = iconColumn.getChildAt(index)
             val app = child.tag as? SidebarApps.App ?: continue
-            val rect = Rect()
-            child.getHitRect(rect)
-            if (rect.contains(x.toInt(), y.toInt())) {
+            child.getLocationInWindow(childLoc)
+            if (winX >= childLoc[0] && winX < childLoc[0] + child.width &&
+                winY >= childLoc[1] && winY < childLoc[1] + child.height
+            ) {
                 return app
             }
         }
@@ -339,7 +385,7 @@ class SidebarPanelView(
     }
 
     // ------------------------------------------------------------------------------------
-    // Touch handling
+    // Touch & key handling
     // ------------------------------------------------------------------------------------
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -347,7 +393,13 @@ class SidebarPanelView(
             MotionEvent.ACTION_DOWN -> {
                 downX = ev.x
                 downY = ev.y
-                if (!dragging) {
+                if (!dragging && !isInsideColumn(ev.x, ev.y)) {
+                    if (SystemClock.uptimeMillis() - shownAtUptime > OUTSIDE_GRACE_MS) {
+                        onDismissRequested?.invoke()
+                    }
+                    return true
+                }
+                if (!dragging && findAppAt(ev.x, ev.y) != null) {
                     postDelayed(longPressRunnable, LONG_PRESS_TIMEOUT_MS)
                 }
                 return super.dispatchTouchEvent(ev)
@@ -385,14 +437,6 @@ class SidebarPanelView(
         return super.dispatchTouchEvent(ev)
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-            onOutsideTouched?.invoke()
-            return true
-        }
-        return super.onTouchEvent(event)
-    }
-
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
             onDismissRequested?.invoke()
@@ -403,11 +447,13 @@ class SidebarPanelView(
 
     override fun onDetachedFromWindow() {
         removeCallbacks(longPressRunnable)
+        slideAnimator?.cancel()
+        slideAnimator = null
         super.onDetachedFromWindow()
     }
 
     // ------------------------------------------------------------------------------------
-    // Children
+    // Children & theming
     // ------------------------------------------------------------------------------------
 
     private fun buildIcon(app: SidebarApps.App): FrameLayout {
@@ -420,7 +466,7 @@ class SidebarPanelView(
             LayoutParams(dp(ICON_SIZE_DP), dp(ICON_SIZE_DP), Gravity.CENTER)
         )
         container.background = RippleDrawable(
-            ColorStateList.valueOf(RIPPLE_COLOR), null, null
+            ColorStateList.valueOf(rippleColor()), null, null
         )
         container.isClickable = true
         container.tag = app
@@ -442,7 +488,7 @@ class SidebarPanelView(
             LayoutParams(dp(ADD_ICON_SIZE_DP), dp(ADD_ICON_SIZE_DP), Gravity.CENTER)
         )
         container.background = RippleDrawable(
-            ColorStateList.valueOf(RIPPLE_COLOR), null, null
+            ColorStateList.valueOf(rippleColor()), null, null
         )
         container.isClickable = true
         container.setOnClickListener { onEditClicked?.invoke() }
@@ -455,26 +501,24 @@ class SidebarPanelView(
     /** A plus in a circle, matching the weight of the launcher icons. */
     private fun addIcon(): Drawable {
         val size = dp(ADD_ICON_SIZE_DP)
-        val bitmap = android.graphics.Bitmap.createBitmap(
-            size, size, android.graphics.Bitmap.Config.ARGB_8888
-        )
-        val canvas = android.graphics.Canvas(bitmap)
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        paint.style = android.graphics.Paint.Style.FILL
-        paint.color = if (foregroundColor() == Color.WHITE) 0x33FFFFFF else 0x22000000
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.style = Paint.Style.FILL
+        paint.color = if (isNightMode()) 0x33FFFFFF else 0x22000000
         canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
         paint.color = foregroundColor()
         paint.strokeWidth = dp(2).toFloat()
-        paint.strokeCap = android.graphics.Paint.Cap.ROUND
+        paint.strokeCap = Paint.Cap.ROUND
         val arm = size * 0.22f
         canvas.drawLine(size / 2f - arm, size / 2f, size / 2f + arm, size / 2f, paint)
         canvas.drawLine(size / 2f, size / 2f - arm, size / 2f, size / 2f + arm, paint)
-        return android.graphics.drawable.BitmapDrawable(resources, bitmap)
+        return BitmapDrawable(resources, bitmap)
     }
 
     /**
      * Uses the platform blur drawable: it tracks the view bounds, so the frosted background moves
-     * and grows together with the panel while it slides in, with the same rounded shape.
+     * together with the panel while it slides in, with the same rounded shape.
      */
     private fun installBlurBackground(view: View) {
         val root = view.viewRootImpl ?: return
@@ -485,11 +529,6 @@ class SidebarPanelView(
             blur.setColor(backgroundColor())
             blurDrawable = blur
             view.background = blur
-            val night = (resources.configuration.uiMode and
-                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                android.content.res.Configuration.UI_MODE_NIGHT_YES
-            Log.d(TAG, "panel color=" + Integer.toHexString(backgroundColor()) +
-                " fg=" + Integer.toHexString(foregroundColor()) + " night=" + night)
         } catch (e: Throwable) {
             Log.w(TAG, "Background blur unavailable, keeping the plain background", e)
         }
@@ -515,7 +554,7 @@ class SidebarPanelView(
     }
 
     private fun rippleColor(): Int =
-        resolveThemeColor(android.R.attr.colorControlHighlight, RIPPLE_COLOR)
+        resolveThemeColor(android.R.attr.colorControlHighlight, RIPPLE_FALLBACK_COLOR)
 
     private fun resolveThemeColor(attribute: Int, fallback: Int): Int {
         return try {
@@ -531,25 +570,53 @@ class SidebarPanelView(
         }
     }
 
+    private fun isNightMode(): Boolean {
+        return (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+    }
+
     private fun dp(value: Int): Int {
         return (value * resources.displayMetrics.density).toInt()
     }
 
+    private class MaxHeightScrollView(context: Context) : ScrollView(context) {
+        var maxHeightPx: Int = Int.MAX_VALUE
+            set(value) {
+                if (field != value) {
+                    field = value
+                    requestLayout()
+                }
+            }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val mode = MeasureSpec.getMode(heightMeasureSpec)
+            val size = MeasureSpec.getSize(heightMeasureSpec)
+            val constrainedHeight = if (mode == MeasureSpec.UNSPECIFIED) {
+                MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+            } else {
+                MeasureSpec.makeMeasureSpec(min(size, maxHeightPx), MeasureSpec.AT_MOST)
+            }
+            super.onMeasure(widthMeasureSpec, constrainedHeight)
+        }
+    }
+
     companion object {
+        private const val TAG = "SidebarPanelView"
         private const val ITEM_SIZE_DP = 52
         private const val PANEL_BLUR_RADIUS_DP = 24
-        /** Number of apps shown without scrolling. */
         private const val MAX_VISIBLE_ITEMS = 8
         private const val LANDSCAPE_VISIBLE_ITEMS = 5
         private const val ADD_ICON_SIZE_DP = 40
         private const val ICON_SIZE_DP = 40
         private const val LONG_PRESS_TIMEOUT_MS = 420L
-        private const val SPLIT_EDGE_FRACTION = 0.15f
-        private const val FLOATING_WIDTH_FRACTION = 0.65f
+        private const val OUTSIDE_GRACE_MS = 150L
+        private const val PANEL_SLIDE_MS = 200L
+        private const val SPLIT_PREVIEW_MARGIN_DP = 12
+        private const val SPLIT_PREVIEW_GAP_DP = 12
         private const val PANEL_ALPHA = 0xCC
-        private const val RIPPLE_COLOR = 0x33000000
+        private const val RIPPLE_FALLBACK_COLOR = 0x33808080
 
-        /** Window width of the panel, in dp. */
+        /** Fallback panel width in dp before first layout. */
         const val PANEL_WIDTH_DP = 76
     }
 }

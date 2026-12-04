@@ -10,7 +10,6 @@
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
-        <item name="android:colorAccent">#FF4F6FFF</item>
     </style>
 
     <!-- Panel surfaces: colours come from the DayNight theme at runtime, like the AviumUI app

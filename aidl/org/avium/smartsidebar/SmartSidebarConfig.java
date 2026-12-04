@@ -36,7 +36,7 @@ public final class SmartSidebarConfig {
     private SmartSidebarConfig() {
     }
 
-    /** Written by the AviumSystemUIEX master switch. */
+    /** Written by the Smart Multi-Window master switch (Flyme-FreeForm). */
     public static final String SYS_PROP_ENABLED = "persist.avium.smart_sidebar";
 
     public static final String KEY_APPS = "smart_sidebar_apps";
@@ -44,10 +44,8 @@ public final class SmartSidebarConfig {
     public static final String KEY_SIDE = "smart_sidebar_side";
     public static final String KEY_TRIGGER_DISTANCE_DP = "smart_sidebar_trigger_distance_dp";
     public static final String KEY_HOLD_DELAY_MS = "smart_sidebar_hold_delay_ms";
-    public static final String KEY_WINDOW_WIDTH_PERMILLE = "smart_sidebar_window_width_permille";
     public static final String KEY_LANDSCAPE_ENABLED = "smart_sidebar_landscape_enabled";
     public static final String KEY_ANIMATIONS_ENABLED = "smart_sidebar_animations_enabled";
-    public static final String KEY_GAME_MODE_ENABLED = "smart_sidebar_game_mode_enabled";
     public static final String KEY_LAUNCH_MODE = "smart_sidebar_launch_mode";
 
     /** Launch modes: mini window (system), bubble (WM Shell), fullscreen. */
@@ -64,16 +62,13 @@ public final class SmartSidebarConfig {
     public static final int DEFAULT_SIDE = SIDE_BOTH;
     public static final int DEFAULT_TRIGGER_DISTANCE_DP = 32;
     public static final int DEFAULT_HOLD_DELAY_MS = 300;
-    public static final int DEFAULT_WINDOW_WIDTH_PERMILLE = 650;
 
     public static final int MIN_TRIGGER_DISTANCE_DP = 24;
     public static final int MAX_TRIGGER_DISTANCE_DP = 120;
     public static final int MIN_HOLD_DELAY_MS = 150;
     public static final int MAX_HOLD_DELAY_MS = 800;
-    public static final int MIN_WINDOW_WIDTH_PERMILLE = 400;
-    public static final int MAX_WINDOW_WIDTH_PERMILLE = 900;
 
-    /** Master switch, read from the system property written by AviumSystemUIEX. */
+    /** Master switch, read from the system property. */
     public static boolean isEnabled() {
         return SystemProperties.getBoolean(SYS_PROP_ENABLED, false);
     }
@@ -117,16 +112,6 @@ public final class SmartSidebarConfig {
         putInt(cr, KEY_HOLD_DELAY_MS, userId, clamp(ms, MIN_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS));
     }
 
-    public static int getWindowWidthPermille(ContentResolver cr, int userId) {
-        return clamp(getInt(cr, KEY_WINDOW_WIDTH_PERMILLE, userId, DEFAULT_WINDOW_WIDTH_PERMILLE),
-                MIN_WINDOW_WIDTH_PERMILLE, MAX_WINDOW_WIDTH_PERMILLE);
-    }
-
-    public static void setWindowWidthPermille(ContentResolver cr, int userId, int permille) {
-        putInt(cr, KEY_WINDOW_WIDTH_PERMILLE, userId,
-                clamp(permille, MIN_WINDOW_WIDTH_PERMILLE, MAX_WINDOW_WIDTH_PERMILLE));
-    }
-
     public static boolean isLandscapeEnabled(ContentResolver cr, int userId) {
         return getInt(cr, KEY_LANDSCAPE_ENABLED, userId, 1) != 0;
     }
@@ -141,14 +126,6 @@ public final class SmartSidebarConfig {
 
     public static void setAnimationsEnabled(ContentResolver cr, int userId, boolean enabled) {
         putInt(cr, KEY_ANIMATIONS_ENABLED, userId, enabled ? 1 : 0);
-    }
-
-    public static boolean isGameModeEnabled(ContentResolver cr, int userId) {
-        return getInt(cr, KEY_GAME_MODE_ENABLED, userId, 1) != 0;
-    }
-
-    public static void setGameModeEnabled(ContentResolver cr, int userId, boolean enabled) {
-        putInt(cr, KEY_GAME_MODE_ENABLED, userId, enabled ? 1 : 0);
     }
 
     /** Fixed application list, as {@code pkg/activity} entries. */

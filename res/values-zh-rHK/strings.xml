@@ -6,7 +6,6 @@
     <string name="settings_title">智慧多窗</string>
 
     <string name="launch_failed">無法開啟應用程式</string>
-    <string name="app_removed">已從側邊欄移除 %1$s</string>
     <string name="split_unsupported">目前場景不支援分割畫面</string>
 
     <string name="section_panel">側邊欄</string>
@@ -21,17 +20,11 @@
     <string name="hold_delay_title">停頓時間</string>
     <string name="hold_delay_summary">滑動後需要停頓多久才會開啟面板</string>
 
-    <string name="window_width_title">小窗預設寬度</string>
-    <string name="window_width_summary">懸浮小窗的預設寬度</string>
-
     <string name="landscape_title">橫向啟用</string>
     <string name="landscape_summary">橫向時也允許開啟側邊欄</string>
 
     <string name="animations_title">動畫</string>
     <string name="animations_summary">開啟面板時播放動畫</string>
-
-    <string name="game_mode_title">遊戲模式啟用</string>
-    <string name="game_mode_summary">前景是遊戲時也允許開啟側邊欄</string>
 
     <string name="section_manage">應用程式</string>
     <string name="manage_apps_title">側邊欄應用程式</string>
@@ -45,15 +38,16 @@
 
     <string name="value_dp">%1$d dp</string>
     <string name="value_ms">%1$d 毫秒</string>
-    <string name="value_percent">%1$d%%</string>
 
-    <string name="master_switch_off">總開關未開啟。請先在「系統介面設定」中開啟「智慧多窗」。</string>
+    <string name="master_switch_off">總開關未開啟，請先開啟「智慧多窗」開關。</string>
     <string name="search_apps">搜尋應用程式</string>
     <string name="launch_mode_title">啟動方式</string>
     <string name="launch_mode_mini_window">小視窗</string>
     <string name="launch_mode_bubble">氣泡</string>
     <string name="launch_mode_fullscreen">全螢幕</string>
     <string name="picker_selected">側邊欄中</string>
+    <string name="picker_selected_count">側邊欄中 (%1$d/%2$d)</string>
+    <string name="picker_selected_overflow">側邊欄中 (%1$d · 僅顯示前 %2$d 個)</string>
     <string name="picker_more_apps">更多應用程式</string>
     <string name="profile_clone">分身</string>
 </resources>

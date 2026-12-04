@@ -6,7 +6,6 @@
     <string name="settings_title">Smart Multi-Window</string>
 
     <string name="launch_failed">Unable to open the app</string>
-    <string name="app_removed">%1$s removed from the panel</string>
     <string name="split_unsupported">Split screen is not available in this scene</string>
 
     <string name="section_panel">Side panel</string>
@@ -21,17 +20,11 @@
     <string name="hold_delay_title">Hold delay</string>
     <string name="hold_delay_summary">How long the panel waits before it can be opened</string>
 
-    <string name="window_width_title">Mini window width</string>
-    <string name="window_width_summary">Default width of the floating window</string>
-
     <string name="landscape_title">Enable in landscape</string>
     <string name="landscape_summary">Allow the side panel to be opened in landscape orientation</string>
 
     <string name="animations_title">Animations</string>
     <string name="animations_summary">Animate the panel when it opens</string>
-
-    <string name="game_mode_title">Enable in games</string>
-    <string name="game_mode_summary">Allow the side panel while a game is in the foreground</string>
 
     <string name="section_manage">Applications</string>
     <string name="manage_apps_title">Apps in the panel</string>
@@ -45,15 +38,16 @@
 
     <string name="value_dp">%1$d dp</string>
     <string name="value_ms">%1$d ms</string>
-    <string name="value_percent">%1$d%%</string>
 
-    <string name="master_switch_off">The master switch is off. Enable “Smart Multi-Window” in System UI settings first.</string>
+    <string name="master_switch_off">The master switch is off. Enable “Smart Multi-Window” first.</string>
     <string name="search_apps">Search apps</string>
     <string name="launch_mode_title">Launch mode</string>
     <string name="launch_mode_mini_window">Mini window</string>
     <string name="launch_mode_bubble">Bubble</string>
     <string name="launch_mode_fullscreen">Full screen</string>
     <string name="picker_selected">In the panel</string>
+    <string name="picker_selected_count">In the panel (%1$d/%2$d)</string>
+    <string name="picker_selected_overflow">In the panel (%1$d · first %2$d shown)</string>
     <string name="picker_more_apps">More apps</string>
     <string name="profile_clone">clone profile</string>
 </resources>

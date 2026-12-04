@@ -21,21 +21,29 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherActivityInfo
-import android.content.pm.LauncherApps
+import android.content.pm.UserInfo
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.PointF
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.UserHandle
-import android.os.UserManager
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.DragEvent
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.OvershootInterpolator
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -43,8 +51,11 @@ import android.widget.GridView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.avium.smartsidebar.util.SidebarApps
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.min
 
 /**
  * App picker, styled after the launcher's all apps drawer. The apps already in the panel come
@@ -54,21 +65,28 @@ import kotlin.math.abs
 class AppPickerActivity : Activity() {
 
     private val userId: Int = UserHandle.myUserId()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val loader = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sidebar-picker-loader").apply { isDaemon = true }
+    }
+
     private var blacklistMode = false
-    private lateinit var selected: MutableList<Entry>
-    private lateinit var others: MutableList<Entry>
+    private val selected = ArrayList<Entry>()
+    private val others = ArrayList<Entry>()
+    private lateinit var selectedLabel: TextView
     private lateinit var selectedAdapter: AppGridAdapter
     private lateinit var othersAdapter: AppGridAdapter
+    private lateinit var selectedGrid: GridView
+
     private var query: String = ""
     private var dragFrom = -1
     private var draggedEntry: Entry? = null
     private var lastDragTarget: Entry? = null
-    private lateinit var selectedGrid: GridView
     private var pendingDragCell: View? = null
     private var pendingDragPosition = -1
     private var downX = 0f
     private var downY = 0f
-    private val touchSlop by lazy { android.view.ViewConfiguration.get(this).scaledTouchSlop }
+    private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop }
     private val pendingDragRunnable = Runnable {
         val cell = pendingDragCell
         val position = pendingDragPosition
@@ -83,23 +101,40 @@ class AppPickerActivity : Activity() {
         blacklistMode = intent?.getBooleanExtra(EXTRA_BLACKLIST, false) ?: false
         applyWindowScrim()
         applyBlurBehind()
-        loadEntries()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(24), dp(8), dp(8))
+            val baseH = dp(8)
+            val baseTop = dp(12)
+            val baseBottom = dp(8)
+            setPadding(baseH, baseTop, baseH, baseBottom)
+            setOnApplyWindowInsetsListener { view, insets ->
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or
+                        WindowInsets.Type.displayCutout() or
+                        WindowInsets.Type.ime()
+                )
+                view.setPadding(
+                    baseH + bars.left,
+                    baseTop + bars.top,
+                    baseH + bars.right,
+                    baseBottom + bars.bottom
+                )
+                insets
+            }
         }
         root.addView(buildHeader())
         root.addView(buildSearch())
 
-        selectedAdapter = AppGridAdapter(this, true) { entry, _ -> remove(entry) }
+        selectedAdapter = AppGridAdapter(this, true) { entry -> remove(entry) }
         selectedGrid = buildGrid(selectedAdapter)
-        root.addView(buildSectionLabel(getString(R.string.picker_selected)))
+        selectedLabel = buildSectionLabel(getString(R.string.picker_selected))
+        root.addView(selectedLabel)
         root.addView(selectedGrid, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
 
-        othersAdapter = AppGridAdapter(this, false) { entry, _ -> add(entry) }
+        othersAdapter = AppGridAdapter(this, false) { entry -> add(entry) }
         val othersGrid = buildGrid(othersAdapter)
         root.addView(buildSectionLabel(getString(R.string.picker_more_apps)))
         root.addView(othersGrid, LinearLayout.LayoutParams(
@@ -109,13 +144,20 @@ class AppPickerActivity : Activity() {
         root.addView(buildDoneButton())
         setContentView(root)
         refresh()
+        loadEntriesAsync()
+    }
+
+    override fun onDestroy() {
+        cancelPendingDrag()
+        loader.shutdownNow()
+        super.onDestroy()
     }
 
     // ------------------------------------------------------------------------------------
     // Sections
     // ------------------------------------------------------------------------------------
 
-    private fun buildSectionLabel(title: String): View {
+    private fun buildSectionLabel(title: String): TextView {
         return TextView(this).apply {
             text = title
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -140,10 +182,29 @@ class AppPickerActivity : Activity() {
         val visibleSelected = filter(selected)
         selectedAdapter.submit(visibleSelected)
         othersAdapter.submit(filter(others))
-        // GridView wrap_content only measures one row, so size the selected section by hand.
+        updateSelectedHeader()
+
+        // GridView wrap_content only measures one row; size explicitly but cap the height so the
+        // "more apps" section below always stays reachable when many apps are selected.
         val rows = (visibleSelected.size + COLUMNS - 1) / COLUMNS
+        val desiredHeight = rows * dp(ROW_HEIGHT_DP) + dp(8)
+        val maxSelectedHeight = (resources.displayMetrics.heightPixels * MAX_SELECTED_FRACTION).toInt()
+            .coerceAtLeast(dp(ROW_HEIGHT_DP + 8))
         selectedGrid.layoutParams = (selectedGrid.layoutParams as LinearLayout.LayoutParams).apply {
-            height = rows * dp(ROW_HEIGHT_DP) + dp(8)
+            height = min(desiredHeight, maxSelectedHeight)
+        }
+    }
+
+    private fun updateSelectedHeader() {
+        if (blacklistMode) {
+            selectedLabel.text = getString(R.string.picker_selected)
+            return
+        }
+        val count = selected.size
+        selectedLabel.text = if (count > SidebarApps.MAX_ENTRIES) {
+            getString(R.string.picker_selected_overflow, count, SidebarApps.MAX_ENTRIES)
+        } else {
+            getString(R.string.picker_selected_count, count, SidebarApps.MAX_ENTRIES)
         }
     }
 
@@ -177,7 +238,7 @@ class AppPickerActivity : Activity() {
     private fun persist() {
         if (blacklistMode) {
             SmartSidebarConfig.setBlacklist(
-                contentResolver, userId, selected.map { it.packageName }
+                contentResolver, userId, selected.map { it.packageName }.distinct()
             )
         } else {
             SmartSidebarConfig.setApps(
@@ -207,26 +268,26 @@ class AppPickerActivity : Activity() {
         )
     }
 
-    /** Where every visible cell of the selected grid currently is, keyed by package name. */
-    private fun captureCellPositions(): Map<String, android.graphics.PointF> {
+    /** Visible cell positions keyed by profile-aware [Entry.key]. */
+    private fun captureCellPositions(): Map<String, PointF> {
         val shown = selectedAdapter.items()
-        val result = HashMap<String, android.graphics.PointF>()
+        val firstVisible = selectedGrid.firstVisiblePosition
+        val result = HashMap<String, PointF>()
         for (index in 0 until selectedGrid.childCount) {
             val child = selectedGrid.getChildAt(index) ?: continue
-            val entry = shown.getOrNull(index) ?: continue
-            result[entry.packageName] = android.graphics.PointF(
-                child.left.toFloat(), child.top.toFloat()
-            )
+            val entry = shown.getOrNull(firstVisible + index) ?: continue
+            result[entry.key] = PointF(child.left.toFloat(), child.top.toFloat())
         }
         return result
     }
 
-    private fun animateShove(before: Map<String, android.graphics.PointF>) {
+    private fun animateShove(before: Map<String, PointF>) {
         val shown = selectedAdapter.items()
+        val firstVisible = selectedGrid.firstVisiblePosition
         for (index in 0 until selectedGrid.childCount) {
             val child = selectedGrid.getChildAt(index) ?: continue
-            val entry = shown.getOrNull(index) ?: continue
-            val previous = before[entry.packageName] ?: continue
+            val entry = shown.getOrNull(firstVisible + index) ?: continue
+            val previous = before[entry.key] ?: continue
             val dx = previous.x - child.left
             val dy = previous.y - child.top
             if (dx == 0f && dy == 0f) continue
@@ -237,20 +298,19 @@ class AppPickerActivity : Activity() {
                 .translationX(0f)
                 .translationY(0f)
                 .setDuration(SHOVE_DURATION_MS)
-                .setInterpolator(android.view.animation.OvershootInterpolator(1.1f))
+                .setInterpolator(OvershootInterpolator(1.1f))
                 .start()
         }
     }
 
     /**
-     * Long press detection is done here rather than through the GridView long click listener,
-     * which does not fire reliably for these cells: every touch goes through this method, so the
-     * reorder drag can be started from the cell that is under the finger.
+     * Long press detection is handled here rather than through GridView's long click listener,
+     * which does not fire reliably alongside clickable child cells.
      */
-    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
-        if (!blacklistMode && ::selectedAdapter.isInitialized) {
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (!blacklistMode && query.isEmpty() && ::selectedAdapter.isInitialized) {
             when (ev.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> {
+                MotionEvent.ACTION_DOWN -> {
                     val hit = findSelectedCell(ev.rawX, ev.rawY)
                     if (hit != null) {
                         pendingDragCell = hit.first
@@ -259,17 +319,17 @@ class AppPickerActivity : Activity() {
                     }
                 }
 
-                android.view.MotionEvent.ACTION_MOVE -> {
+                MotionEvent.ACTION_MOVE -> {
                     if (abs(ev.x - downX) > touchSlop || abs(ev.y - downY) > touchSlop) {
                         cancelPendingDrag()
                     }
                 }
 
-                android.view.MotionEvent.ACTION_UP,
-                android.view.MotionEvent.ACTION_CANCEL -> cancelPendingDrag()
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> cancelPendingDrag()
             }
         }
-        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             downX = ev.x
             downY = ev.y
         }
@@ -282,27 +342,27 @@ class AppPickerActivity : Activity() {
         pendingDragPosition = -1
     }
 
-    /** Global position of the selected cell under the given raw coordinates. */
+    /** Visible cell and adapter position under the given raw screen coordinates. */
     private fun findSelectedCell(rawX: Float, rawY: Float): Pair<View, Int>? {
         val location = IntArray(2)
         selectedGrid.getLocationOnScreen(location)
         val localX = rawX - location[0] + selectedGrid.scrollX
         val localY = rawY - location[1] + selectedGrid.scrollY
+        val firstVisible = selectedGrid.firstVisiblePosition
         for (index in 0 until selectedGrid.childCount) {
             val child = selectedGrid.getChildAt(index) ?: continue
             if (localX >= child.left && localX < child.right &&
                 localY >= child.top && localY < child.bottom
             ) {
-                return child to index
+                return child to (firstVisible + index)
             }
         }
         return null
     }
 
     /**
-     * One listener on the grid instead of one per cell: the target is resolved from the drag
-     * coordinates, otherwise recycled cells keep reporting stale positions and the two icons
-     * under the finger trade places forever.
+     * One drag listener on the grid instead of one per cell so recycled cells never report stale
+     * swap positions.
      */
     private fun onGridDrag(event: DragEvent): Boolean {
         return when (event.action) {
@@ -314,6 +374,7 @@ class AppPickerActivity : Activity() {
 
             DragEvent.ACTION_DRAG_ENDED -> {
                 dragFrom = -1
+                draggedEntry = null
                 lastDragTarget = null
                 persist()
                 true
@@ -328,7 +389,6 @@ class AppPickerActivity : Activity() {
         if (dragFrom < 0 || blacklistMode) return
         val hit = cellEntryAt(x, y) ?: return
         if (hit.second == draggedEntry) {
-            // The finger is still over the dragged icon: nothing to do.
             lastDragTarget = null
             return
         }
@@ -344,14 +404,16 @@ class AppPickerActivity : Activity() {
         selectedGrid.post { animateShove(before) }
     }
 
-    /** Entry of the selected cell under the given coordinates (local to the selected grid). */
+    /** Adapter position and entry under local coordinates of [selectedGrid]. */
     private fun cellEntryAt(x: Float, y: Float): Pair<Int, Entry>? {
         val shown = selectedAdapter.items()
+        val firstVisible = selectedGrid.firstVisiblePosition
         for (index in 0 until selectedGrid.childCount) {
             val child = selectedGrid.getChildAt(index) ?: continue
             if (x >= child.left && x < child.right && y >= child.top && y < child.bottom) {
-                val entry = shown.getOrNull(index) ?: continue
-                return index to entry
+                val position = firstVisible + index
+                val entry = shown.getOrNull(position) ?: continue
+                return position to entry
             }
         }
         return null
@@ -361,130 +423,95 @@ class AppPickerActivity : Activity() {
     // Data
     // ------------------------------------------------------------------------------------
 
-    private fun loadEntries() {
-        selected = ArrayList()
-        others = ArrayList()
-        val launcherApps = getSystemService(LauncherApps::class.java)
-        val user = UserHandle.of(userId)
-        val configured: List<String> = if (blacklistMode) {
-            SmartSidebarConfig.getBlacklist(contentResolver, userId)
-        } else {
-            SmartSidebarConfig.getApps(contentResolver, userId)
-        }
-        val byKey = LinkedHashMap<String, Entry>()
-        for (profile in profiles(user)) {
-            val cloneProfile = isCloneProfile(profile)
-            try {
-                for (info in launcherApps.getActivityList(null, profile)) {
-                    val packageName = info.applicationInfo.packageName
-                    if (packageName == getPackageName()) continue
-                    if (cloneProfile && !isCloneable(info)) continue
-                    val key = key(profile.getIdentifier(), packageName)
-                    byKey.putIfAbsent(
-                        key,
-                        Entry(
-                            info = info,
-                            packageName = packageName,
-                            label = decoratedLabel(info, profile.getIdentifier()),
-                            userId = profile.getIdentifier()
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                // Skip this profile.
-            }
-        }
-        for (entry in configured) {
-            val packageName = SmartSidebarConfig.appEntryComponent(entry).substringBefore('/')
-            val entryUser = SmartSidebarConfig.appEntryUserId(entry)
-            val item = if (entryUser < 0) {
-                byKey[key(userId, packageName)]
+    private fun loadEntriesAsync() {
+        val appContext = applicationContext
+        val isBlacklist = blacklistMode
+        val currentUser = userId
+
+        loader.execute {
+            val configured: List<String> = if (isBlacklist) {
+                SmartSidebarConfig.getBlacklist(appContext.contentResolver, currentUser)
             } else {
-                byKey[key(entryUser, packageName)] ?: byKey[key(userId, packageName)]
+                SmartSidebarConfig.getApps(appContext.contentResolver, currentUser)
             }
-            item?.let { if (!selected.contains(it)) selected.add(it) }
-        }
-        for (entry in byKey.values) {
-            if (!selected.contains(entry)) others.add(entry)
-        }
-        others.sortBy { it.label.toString().lowercase(Locale.getDefault()) }
-    }
+            val installed = SidebarApps.loadAllInstalled(appContext, currentUser)
+            val userInfoCache = HashMap<Int, UserInfo?>()
+            val byKey = LinkedHashMap<String, Entry>(installed.size)
 
-    private fun key(userId: Int, packageName: String): String = "$userId/$packageName"
-
-    private fun isCloneProfile(user: UserHandle): Boolean {
-        return try {
-            getSystemService(UserManager::class.java)
-                ?.getUserInfo(user.getIdentifier())?.isCloneProfile ?: false
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    /** Same rule Settings uses for the cloned apps page. */
-    private fun isCloneable(info: LauncherActivityInfo): Boolean {
-        val appInfo = info.applicationInfo ?: return true
-        if (!appInfo.isSystemApp && !appInfo.isResourceOverlay) {
-            return true
-        }
-        return try {
-            resources.getStringArray(com.android.internal.R.array.cloneable_apps)
-                ?.contains(appInfo.packageName) == true
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    /** Enabled profiles, always including the current user. */
-    private fun profiles(current: UserHandle): List<UserHandle> {
-        val userManager = getSystemService(android.os.UserManager::class.java)
-        val result = ArrayList<UserHandle>()
-        result.add(current)
-        try {
-            userManager?.getEnabledProfiles()?.forEach { profile ->
-                if (profile.getIdentifier() != current.getIdentifier()) result.add(profile)
+            for ((entryKey, info) in installed) {
+                val icon = try {
+                    info.getBadgedIcon(0)
+                } catch (e: Exception) {
+                    null
+                }
+                byKey[entryKey] = Entry(
+                    info = info,
+                    packageName = info.applicationInfo.packageName,
+                    label = SidebarApps.decoratedLabel(appContext, info, currentUser, userInfoCache),
+                    icon = icon,
+                    userId = info.user.getIdentifier()
+                )
             }
-        } catch (e: Exception) {
-            // Only the current profile is listed.
-        }
-        return result
-    }
 
-    /** Cloned applications get a marker so they can be told apart from the original. */
-    private fun decoratedLabel(info: LauncherActivityInfo, entryUserId: Int): CharSequence {
-        if (entryUserId == userId) return info.label
-        val userManager = getSystemService(android.os.UserManager::class.java)
-        val userInfo = try {
-            userManager?.getUserInfo(entryUserId)
-        } catch (e: Exception) {
-            null
+            val loadedSelected = ArrayList<Entry>()
+            val selectedKeys = HashSet<String>()
+            if (isBlacklist) {
+                val blacklistedPackages = configured.toSet()
+                for (entry in byKey.values) {
+                    if (entry.packageName in blacklistedPackages && selectedKeys.add(entry.key)) {
+                        loadedSelected.add(entry)
+                    }
+                }
+            } else {
+                for (raw in configured) {
+                    val pkg = SmartSidebarConfig.appEntryComponent(raw).substringBefore('/')
+                    val entryUser = SmartSidebarConfig.appEntryUserId(raw)
+                    val item = if (entryUser < 0) {
+                        byKey[SidebarApps.entryKey(currentUser, pkg)]
+                    } else {
+                        byKey[SidebarApps.entryKey(entryUser, pkg)]
+                            ?: byKey[SidebarApps.entryKey(currentUser, pkg)]
+                    }
+                    if (item != null && selectedKeys.add(item.key)) {
+                        loadedSelected.add(item)
+                    }
+                }
+            }
+
+            val loadedOthers = ArrayList<Entry>()
+            for (entry in byKey.values) {
+                if (entry.key !in selectedKeys) {
+                    loadedOthers.add(entry)
+                }
+            }
+            loadedOthers.sortBy { it.label.toString().lowercase(Locale.getDefault()) }
+
+            mainHandler.post {
+                if (isDestroyed || isFinishing) return@post
+                selected.clear()
+                selected.addAll(loadedSelected)
+                others.clear()
+                others.addAll(loadedOthers)
+                refresh()
+            }
         }
-        val marker = if (userInfo != null && userInfo.isCloneProfile) {
-            getString(R.string.profile_clone)
-        } else {
-            userInfo?.name ?: entryUserId.toString()
-        }
-        return "${info.label} · $marker"
     }
 
     data class Entry(
         val info: LauncherActivityInfo,
         val packageName: String,
         val label: CharSequence,
+        val icon: Drawable?,
         /** Profile the app lives in; cloned applications have their own user. */
         val userId: Int
-    )
+    ) {
+        val key: String get() = SidebarApps.entryKey(userId, packageName)
+    }
 
     // ------------------------------------------------------------------------------------
     // Views
     // ------------------------------------------------------------------------------------
 
-    /** Ask the window manager to blur whatever is behind this translucent window. */
-    /**
-     * Frosted sheet behind the picker, built the same way as the AviumUI app pickers: the surface
-     * colour comes from the DayNight theme, so the sheet is light in light mode and dark in dark
-     * mode, and the labels keep their contrast whatever the wallpaper looks like.
-     */
     private fun applyWindowScrim() {
         val surface = resolveThemeColor(android.R.attr.colorBackground, 0xFF000000.toInt())
         val scrim = GradientDrawable().apply {
@@ -565,10 +592,12 @@ class AppPickerActivity : Activity() {
     private inner class AppGridAdapter(
         private val context: Context,
         private val isSelectedSection: Boolean,
-        private val onToggle: (Entry, Boolean) -> Unit
+        private val onToggle: (Entry) -> Unit
     ) : BaseAdapter() {
 
         private var items: List<Entry> = emptyList()
+        private val accentColor = resolveThemeColor(android.R.attr.colorAccent, 0xFF4F6FFF.toInt())
+        private val labelColor = resolveThemeColor(android.R.attr.textColorPrimary, Color.WHITE)
 
         fun items(): List<Entry> = items
 
@@ -581,46 +610,60 @@ class AppPickerActivity : Activity() {
 
         override fun getItem(position: Int): Entry = items[position]
 
-        override fun getItemId(position: Int): Long =
-            items[position].packageName.hashCode().toLong()
+        override fun getItemId(position: Int): Long = items[position].key.hashCode().toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val entry = items[position]
-            val cell = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-            }
-
-            val iconContainer = FrameLayout(context)
-            iconContainer.addView(
-                ImageView(context).apply {
-                    setImageDrawable(entry.info.getBadgedIcon(0))
-                },
-                FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER)
-            )
-            if (isSelectedSection) {
+            val holder: CellHolder
+            val cell: LinearLayout
+            if (convertView != null && convertView.tag is CellHolder) {
+                cell = convertView as LinearLayout
+                holder = convertView.tag as CellHolder
+            } else {
+                cell = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                }
+                val iconContainer = FrameLayout(context)
+                val iconView = ImageView(context)
                 iconContainer.addView(
-                    View(context).apply {
+                    iconView,
+                    FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER)
+                )
+                if (isSelectedSection) {
+                    val badge = View(context).apply {
                         background = GradientDrawable().apply {
                             shape = GradientDrawable.OVAL
-                            setColor(resolveThemeColor(android.R.attr.colorAccent, 0xFF4F6FFF.toInt()))
+                            setColor(accentColor)
                         }
-                    },
-                    FrameLayout.LayoutParams(dp(18), dp(18), Gravity.BOTTOM or Gravity.END)
+                    }
+                    iconContainer.addView(
+                        badge,
+                        FrameLayout.LayoutParams(dp(18), dp(18), Gravity.BOTTOM or Gravity.END)
+                    )
+                }
+                cell.addView(iconContainer, LinearLayout.LayoutParams(dp(56), dp(56)))
+
+                val labelView = TextView(context).apply {
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(4), 0, 0)
+                    setTextColor(labelColor)
+                }
+                cell.addView(
+                    labelView,
+                    LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT)
                 )
+
+                holder = CellHolder(iconView, labelView)
+                cell.tag = holder
             }
-            cell.addView(iconContainer, LinearLayout.LayoutParams(dp(56), dp(56)))
 
-            cell.addView(TextView(context).apply {
-                text = entry.label
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                maxLines = 1
-                gravity = Gravity.CENTER
-                setPadding(0, dp(4), 0, 0)
-                setTextColor(resolveThemeColor(android.R.attr.textColorPrimary, Color.WHITE))
-            }, LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT))
-
-            cell.setOnClickListener { onToggle(entry, !isSelectedSection) }
+            val entry = items[position]
+            holder.icon.setImageDrawable(entry.icon)
+            holder.label.text = entry.label
+            cell.setOnClickListener { onToggle(entry) }
             return cell
         }
 
@@ -629,7 +672,11 @@ class AppPickerActivity : Activity() {
         }
     }
 
-    /** Resolves a colour from the current DayNight theme, the same way the AviumUI pickers do. */
+    private class CellHolder(
+        val icon: ImageView,
+        val label: TextView
+    )
+
     private fun resolveThemeColor(attribute: Int, fallback: Int): Int {
         return try {
             val value = TypedValue()
@@ -652,6 +699,7 @@ class AppPickerActivity : Activity() {
         private const val COLUMNS = 4
         private const val WINDOW_SCRIM_ALPHA = 0xB3
         private const val ROW_HEIGHT_DP = 92
+        private const val MAX_SELECTED_FRACTION = 0.42f
         private const val DRAG_START_DELAY_MS = 350L
         private const val SHOVE_DURATION_MS = 220L
         const val EXTRA_BLACKLIST = "blacklist"
