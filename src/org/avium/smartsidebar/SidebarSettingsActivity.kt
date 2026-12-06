@@ -16,293 +16,218 @@
 
 package org.avium.smartsidebar
 
-import android.app.Activity
-import android.app.AlertDialog
 import android.content.pm.LauncherApps
-import android.graphics.Color
-import android.graphics.Typeface
 import android.os.Bundle
 import android.os.UserHandle
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.ViewGroup
-import android.view.WindowInsets
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.SeekBar
-import android.widget.Switch
-import android.widget.TextView
+import android.util.Log
 import android.widget.Toast
+import androidx.preference.ListPreference
+import androidx.preference.Preference
+import androidx.preference.SwitchPreferenceCompat
+import com.android.settingslib.collapsingtoolbar.CollapsingToolbarBaseActivity
+import com.android.settingslib.widget.MainSwitchPreference
+import com.android.settingslib.widget.SettingsBasePreferenceFragment
+import com.android.settingslib.widget.SliderPreference
 import org.avium.smartsidebar.util.AppLauncher
 
 /**
  * Settings of the smart sidebar.
  *
- * <p>The master switch lives in the System UI settings (AviumSystemUIEX); everything else is
- * configured here and stored per user in {@link SmartSidebarConfig}.
+ * <p>Uses SettingsLib's {@link CollapsingToolbarBaseActivity} and
+ * {@link SettingsBasePreferenceFragment} so the page matches System Settings and FeatureSettings
+ * (Material 3 Expressive collapsing header, dynamic colours and grouped cards).
+ *
+ * <p>The master switch lives in Flyme-FreeForm; everything else is configured here and stored per
+ * user in {@link SmartSidebarConfig}.
  */
-class SidebarSettingsActivity : Activity() {
-
-    private val userId: Int = UserHandle.myUserId()
-    private lateinit var content: LinearLayout
+class SidebarSettingsActivity : CollapsingToolbarBaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = getString(R.string.settings_title)
-        content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(24))
-        }
-        val scroll = ScrollView(this).apply {
-            clipToPadding = false
-            setOnApplyWindowInsetsListener { view, insets ->
-                val bars = insets.getInsets(
-                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+        if (savedInstanceState == null) {
+            supportFragmentManager
+                .beginTransaction()
+                .replace(
+                    com.android.settingslib.collapsingtoolbar.R.id.content_frame,
+                    SidebarSettingsFragment()
                 )
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                insets
-            }
-            addView(content)
-        }
-        setContentView(scroll)
-        buildUi()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        buildUi()
-    }
-
-    private fun buildUi() {
-        content.removeAllViews()
-        if (!SmartSidebarConfig.isEnabled()) {
-            content.addView(hint(getString(R.string.master_switch_off)))
-        }
-
-        content.addView(sectionHeader(getString(R.string.section_panel)))
-
-        content.addView(row(
-            title = getString(R.string.side_title),
-            summary = sideLabel(SmartSidebarConfig.getSide(contentResolver, userId))
-        ) { showSideDialog() })
-
-        content.addView(slider(
-            title = getString(R.string.trigger_distance_title),
-            summary = getString(R.string.trigger_distance_summary),
-            min = SmartSidebarConfig.MIN_TRIGGER_DISTANCE_DP,
-            max = SmartSidebarConfig.MAX_TRIGGER_DISTANCE_DP,
-            value = SmartSidebarConfig.getTriggerDistanceDp(contentResolver, userId),
-            formatter = { getString(R.string.value_dp, it) }
-        ) { SmartSidebarConfig.setTriggerDistanceDp(contentResolver, userId, it) })
-
-        content.addView(slider(
-            title = getString(R.string.hold_delay_title),
-            summary = getString(R.string.hold_delay_summary),
-            min = SmartSidebarConfig.MIN_HOLD_DELAY_MS,
-            max = SmartSidebarConfig.MAX_HOLD_DELAY_MS,
-            value = SmartSidebarConfig.getHoldDelayMs(contentResolver, userId),
-            formatter = { getString(R.string.value_ms, it) }
-        ) { SmartSidebarConfig.setHoldDelayMs(contentResolver, userId, it) })
-
-        content.addView(toggle(
-            title = getString(R.string.landscape_title),
-            summary = getString(R.string.landscape_summary),
-            checked = SmartSidebarConfig.isLandscapeEnabled(contentResolver, userId)
-        ) { SmartSidebarConfig.setLandscapeEnabled(contentResolver, userId, it) })
-
-        content.addView(toggle(
-            title = getString(R.string.animations_title),
-            summary = getString(R.string.animations_summary),
-            checked = SmartSidebarConfig.isAnimationsEnabled(contentResolver, userId)
-        ) { SmartSidebarConfig.setAnimationsEnabled(contentResolver, userId, it) })
-
-        content.addView(sectionHeader(getString(R.string.section_manage)))
-        content.addView(row(
-            title = getString(R.string.manage_apps_title),
-            summary = getString(R.string.manage_apps_summary)
-        ) {
-            startActivity(AppPickerActivity.intentFor(this, false))
-        })
-        content.addView(row(
-            title = getString(R.string.blacklist_title),
-            summary = getString(R.string.blacklist_summary)
-        ) {
-            startActivity(AppPickerActivity.intentFor(this, true))
-        })
-
-        content.addView(sectionHeader(getString(R.string.section_debug)))
-        content.addView(row(
-            title = getString(R.string.test_mini_window_title),
-            summary = getString(R.string.test_mini_window_summary)
-        ) { testMiniWindow() })
-    }
-
-    private fun showSideDialog() {
-        val options = arrayOf(
-            getString(R.string.side_left),
-            getString(R.string.side_right),
-            getString(R.string.side_both)
-        )
-        AlertDialog.Builder(this)
-            .setTitle(R.string.side_title)
-            .setSingleChoiceItems(
-                options,
-                SmartSidebarConfig.getSide(contentResolver, userId)
-            ) { dialog, which ->
-                SmartSidebarConfig.setSide(contentResolver, userId, which)
-                dialog.dismiss()
-                buildUi()
-            }
-            .show()
-    }
-
-    private fun testMiniWindow() {
-        val launcherApps = getSystemService(LauncherApps::class.java)
-        val settingsPackage = "com.android.settings"
-        val info = try {
-            launcherApps.getActivityList(settingsPackage, UserHandle.of(userId)).firstOrNull()
-        } catch (e: Exception) {
-            null
-        }
-        if (info == null) {
-            Toast.makeText(this, R.string.launch_failed, Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (!AppLauncher.launchFloating(this, info.componentName, null, userId)) {
-            Toast.makeText(this, R.string.launch_failed, Toast.LENGTH_SHORT).show()
+                .commit()
         }
     }
 
-    // ------------------------------------------------------------------------------------
-    // Small view builders
-    // ------------------------------------------------------------------------------------
+    class SidebarSettingsFragment : SettingsBasePreferenceFragment() {
 
-    private fun sectionHeader(text: String): TextView {
-        return TextView(this).apply {
-            setText(text)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(Color.GRAY)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, dp(18), 0, dp(6))
-        }
-    }
+        private val userId: Int = UserHandle.myUserId()
+        private var syncing = false
 
-    private fun hint(text: String): TextView {
-        return TextView(this).apply {
-            setText(text)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTextColor(Color.GRAY)
-            setPadding(0, dp(6), 0, dp(6))
-        }
-    }
+        private var masterSwitch: MainSwitchPreference? = null
+        private var sidePref: ListPreference? = null
+        private var triggerDistancePref: SliderPreference? = null
+        private var holdDelayPref: SliderPreference? = null
+        private var landscapePref: SwitchPreferenceCompat? = null
+        private var animationsPref: SwitchPreferenceCompat? = null
 
-    private fun row(title: String, summary: String, onClick: () -> Unit): LinearLayout {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            isClickable = true
-            isFocusable = true
-            setPadding(0, dp(12), 0, dp(12))
-        }
-        container.addView(titleView(title))
-        container.addView(summaryView(summary))
-        container.setOnClickListener { onClick() }
-        return container
-    }
+        override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
+            setPreferencesFromResource(R.xml.sidebar_settings, rootKey)
 
-    private fun toggle(
-        title: String,
-        summary: String,
-        checked: Boolean,
-        onChange: (Boolean) -> Unit
-    ): LinearLayout {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
-        }
-        val texts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        texts.addView(titleView(title))
-        texts.addView(summaryView(summary))
-        container.addView(texts)
-
-        val switch = Switch(this).apply {
-            isChecked = checked
-            setOnCheckedChangeListener { _, value -> onChange(value) }
-        }
-        container.addView(switch)
-        return container
-    }
-
-    private fun slider(
-        title: String,
-        summary: String,
-        min: Int,
-        max: Int,
-        value: Int,
-        formatter: (Int) -> String,
-        onChange: (Int) -> Unit
-    ): LinearLayout {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(12), 0, dp(12))
-        }
-        container.addView(titleView(title))
-        container.addView(summaryView(summary))
-
-        val valueView = TextView(this).apply {
-            setText(formatter(value))
-            setPadding(0, dp(4), 0, 0)
-        }
-        val seekBar = SeekBar(this).apply {
-            this.min = min
-            this.max = max
-            progress = value
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                    valueView.text = formatter(progress)
-                    if (fromUser) {
-                        onChange(progress)
+            masterSwitch = findPreference<MainSwitchPreference>(KEY_MASTER_SWITCH)?.apply {
+                addOnSwitchChangeListener { _, isChecked ->
+                    if (syncing) return@addOnSwitchChangeListener
+                    try {
+                        SmartSidebarConfig.setEnabled(isChecked)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Unable to set smart sidebar master switch", e)
                     }
+                    updateDependentEnabled(isChecked)
                 }
+            }
 
-                override fun onStartTrackingTouch(bar: SeekBar) = Unit
+            sidePref = findPreference<ListPreference>(KEY_SIDE)?.apply {
+                setOnPreferenceChangeListener { _, newValue ->
+                    val side = (newValue as? String)?.toIntOrNull()
+                        ?: SmartSidebarConfig.DEFAULT_SIDE
+                    SmartSidebarConfig.setSide(requireContext().contentResolver, userId, side)
+                    true
+                }
+            }
 
-                override fun onStopTrackingTouch(bar: SeekBar) = Unit
-            })
+            triggerDistancePref = findPreference<SliderPreference>(KEY_TRIGGER_DISTANCE)?.apply {
+                min = SmartSidebarConfig.MIN_TRIGGER_DISTANCE_DP
+                max = SmartSidebarConfig.MAX_TRIGGER_DISTANCE_DP
+                setShowSliderValue(true)
+                setTickVisible(false)
+                updatesContinuously = true
+                setHapticFeedbackMode(SliderPreference.HAPTIC_FEEDBACK_MODE_ON_ENDS)
+                setOnPreferenceChangeListener { _, newValue ->
+                    SmartSidebarConfig.setTriggerDistanceDp(
+                        requireContext().contentResolver, userId, newValue as Int
+                    )
+                    true
+                }
+            }
+
+            holdDelayPref = findPreference<SliderPreference>(KEY_HOLD_DELAY)?.apply {
+                min = SmartSidebarConfig.MIN_HOLD_DELAY_MS
+                max = SmartSidebarConfig.MAX_HOLD_DELAY_MS
+                setShowSliderValue(true)
+                setTickVisible(false)
+                updatesContinuously = true
+                setHapticFeedbackMode(SliderPreference.HAPTIC_FEEDBACK_MODE_ON_ENDS)
+                setOnPreferenceChangeListener { _, newValue ->
+                    SmartSidebarConfig.setHoldDelayMs(
+                        requireContext().contentResolver, userId, newValue as Int
+                    )
+                    true
+                }
+            }
+
+            landscapePref = findPreference<SwitchPreferenceCompat>(KEY_LANDSCAPE)?.apply {
+                setOnPreferenceChangeListener { _, newValue ->
+                    SmartSidebarConfig.setLandscapeEnabled(
+                        requireContext().contentResolver, userId, newValue as Boolean
+                    )
+                    true
+                }
+            }
+
+            animationsPref = findPreference<SwitchPreferenceCompat>(KEY_ANIMATIONS)?.apply {
+                setOnPreferenceChangeListener { _, newValue ->
+                    SmartSidebarConfig.setAnimationsEnabled(
+                        requireContext().contentResolver, userId, newValue as Boolean
+                    )
+                    true
+                }
+            }
+
+            findPreference<Preference>(KEY_MANAGE_APPS)?.setOnPreferenceClickListener {
+                startActivity(AppPickerActivity.intentFor(requireContext(), false))
+                true
+            }
+
+            findPreference<Preference>(KEY_BLACKLIST)?.setOnPreferenceClickListener {
+                startActivity(AppPickerActivity.intentFor(requireContext(), true))
+                true
+            }
+
+            findPreference<Preference>(KEY_TEST_MINI_WINDOW)?.setOnPreferenceClickListener {
+                testMiniWindow()
+                true
+            }
+
+            syncPreferences()
         }
-        container.addView(valueView)
-        container.addView(seekBar)
-        return container
-    }
 
-    private fun titleView(text: String): TextView {
-        return TextView(this).apply {
-            setText(text)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        override fun onResume() {
+            super.onResume()
+            syncPreferences()
         }
-    }
 
-    private fun summaryView(text: String): TextView {
-        return TextView(this).apply {
-            setText(text)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTextColor(Color.GRAY)
-            setPadding(0, dp(2), 0, dp(2))
+        private fun syncPreferences() {
+            val cr = requireContext().contentResolver
+            val enabled = SmartSidebarConfig.isEnabled()
+            syncing = true
+            try {
+                masterSwitch?.isChecked = enabled
+            } finally {
+                syncing = false
+            }
+            updateDependentEnabled(enabled)
+
+            sidePref?.value = SmartSidebarConfig.getSide(cr, userId).toString()
+
+            val triggerDp = SmartSidebarConfig.getTriggerDistanceDp(cr, userId)
+            triggerDistancePref?.value = triggerDp.coerceIn(
+                SmartSidebarConfig.MIN_TRIGGER_DISTANCE_DP,
+                SmartSidebarConfig.MAX_TRIGGER_DISTANCE_DP
+            )
+
+            val holdMs = SmartSidebarConfig.getHoldDelayMs(cr, userId)
+            holdDelayPref?.value = holdMs.coerceIn(
+                SmartSidebarConfig.MIN_HOLD_DELAY_MS,
+                SmartSidebarConfig.MAX_HOLD_DELAY_MS
+            )
+
+            landscapePref?.isChecked = SmartSidebarConfig.isLandscapeEnabled(cr, userId)
+            animationsPref?.isChecked = SmartSidebarConfig.isAnimationsEnabled(cr, userId)
         }
-    }
 
-    private fun sideLabel(side: Int): String {
-        return when (side) {
-            SmartSidebarConfig.SIDE_LEFT -> getString(R.string.side_left)
-            SmartSidebarConfig.SIDE_RIGHT -> getString(R.string.side_right)
-            else -> getString(R.string.side_both)
+        private fun updateDependentEnabled(enabled: Boolean) {
+            sidePref?.isEnabled = enabled
+            triggerDistancePref?.isEnabled = enabled
+            holdDelayPref?.isEnabled = enabled
+            landscapePref?.isEnabled = enabled
+            animationsPref?.isEnabled = enabled
         }
-    }
 
-    private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density).toInt()
+        private fun testMiniWindow() {
+            val context = requireContext()
+            val launcherApps = context.getSystemService(LauncherApps::class.java)
+            val info = try {
+                launcherApps.getActivityList("com.android.settings", UserHandle.of(userId))
+                    .firstOrNull()
+            } catch (e: Exception) {
+                null
+            }
+            if (info == null || !AppLauncher.launchFloating(
+                    context, info.componentName, null, userId
+                )
+            ) {
+                Toast.makeText(context, R.string.launch_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        companion object {
+            private const val TAG = "SidebarSettings"
+            private const val KEY_MASTER_SWITCH = "master_switch"
+            private const val KEY_SIDE = "side"
+            private const val KEY_TRIGGER_DISTANCE = "trigger_distance"
+            private const val KEY_HOLD_DELAY = "hold_delay"
+            private const val KEY_LANDSCAPE = "landscape"
+            private const val KEY_ANIMATIONS = "animations"
+            private const val KEY_MANAGE_APPS = "manage_apps"
+            private const val KEY_BLACKLIST = "blacklist"
+            private const val KEY_TEST_MINI_WINDOW = "test_mini_window"
+        }
     }
 }

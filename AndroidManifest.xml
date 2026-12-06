@@ -83,9 +83,10 @@
 
         <activity
             android:name=".SidebarSettingsActivity"
+            android:enableOnBackInvokedCallback="true"
             android:exported="true"
             android:label="@string/settings_title"
-            android:theme="@android:style/Theme.DeviceDefault.DayNight">
+            android:theme="@style/Theme.AviumSidebar.Settings">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.NOTIFICATION_PREFERENCES" />

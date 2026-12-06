@@ -27,6 +27,7 @@ import android.os.UserManager
 import android.util.Log
 import org.avium.smartsidebar.R
 import org.avium.smartsidebar.SmartSidebarConfig
+import java.util.Locale
 
 /**
  * Shared application / multi-profile repository used by both the side panel and the app picker.
@@ -43,8 +44,104 @@ object SidebarApps {
 
     private const val TAG = "SmartSidebar"
 
-    /** Maximum number of entries displayed in the side panel at once. */
-    const val MAX_ENTRIES = 12
+    /** Maximum number of entries displayed in the default auto-populated side panel. */
+    const val MAX_ENTRIES = 15
+
+    /** Maximum number of user-pinned resident apps in the side panel (matches OpenHarmony). */
+    const val MAX_RESIDENT_APPS = 15
+
+    /** Maximum number of recent apps shown at the top of the side panel. */
+    const val MAX_SIDEBAR_RECENTS = 3
+
+    /** Maximum number of recent apps shown at the top of the All Apps library. */
+    const val MAX_LIBRARY_RECENTS = 8
+
+    data class SidebarSections(
+        val recents: List<App>,
+        val residents: List<App>,
+        val savedEntries: List<String>
+    )
+
+    data class LibrarySections(
+        val recents: List<App>,
+        val allApps: List<App>
+    )
+
+    private data class CachedInstalledApp(
+        val key: String,
+        val component: ComponentName,
+        val packageName: String,
+        val label: CharSequence,
+        val decoratedLabel: CharSequence,
+        val icon: Drawable,
+        val userHandle: UserHandle
+    ) {
+        val userId: Int get() = userHandle.getIdentifier()
+        private fun freshIcon(): Drawable = icon.constantState?.newDrawable()?.mutate() ?: icon
+        fun toSidebarApp(): App = App(component, packageName, label, freshIcon(), userHandle)
+        fun toLibraryApp(): App = App(component, packageName, decoratedLabel, freshIcon(), userHandle)
+    }
+
+    private val cacheLock = Any()
+    private var cachedUserId: Int = -1
+    private var cachedLocaleTag: String = ""
+    private var cachedUiMode: Int = -1
+    private var cachedByKey: LinkedHashMap<String, CachedInstalledApp>? = null
+
+    /** Clears the in-memory installed-apps and icon cache (call on package changes). */
+    fun invalidateCache() {
+        synchronized(cacheLock) {
+            cachedByKey = null
+            cachedUserId = -1
+        }
+    }
+
+    private fun getCachedInstalled(
+        context: Context,
+        userId: Int
+    ): LinkedHashMap<String, CachedInstalledApp> {
+        val localeTag = Locale.getDefault().toLanguageTag()
+        val uiMode = context.resources.configuration.uiMode
+        synchronized(cacheLock) {
+            val existing = cachedByKey
+            if (existing != null &&
+                cachedUserId == userId &&
+                cachedLocaleTag == localeTag &&
+                cachedUiMode == uiMode
+            ) {
+                return existing
+            }
+        }
+
+        val raw = loadAllInstalled(context, userId)
+        val userInfoCache = HashMap<Int, UserInfo?>()
+        val built = LinkedHashMap<String, CachedInstalledApp>(raw.size)
+        for ((key, info) in raw) {
+            val icon = try {
+                info.getBadgedIcon(0)
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to resolve icon for ${info.componentName}", e)
+                continue
+            }
+            built[key] = CachedInstalledApp(
+                key = key,
+                component = info.componentName,
+                packageName = info.applicationInfo.packageName,
+                label = info.label,
+                decoratedLabel = decoratedLabel(context, info, userId, userInfoCache),
+                icon = icon,
+                userHandle = info.user
+            )
+        }
+
+        synchronized(cacheLock) {
+            cachedByKey = built
+            cachedUserId = userId
+            cachedLocaleTag = localeTag
+            cachedUiMode = uiMode
+        }
+        return built
+    }
 
     data class App(
         val component: ComponentName,
@@ -136,16 +233,119 @@ object SidebarApps {
                 .forEach { ordered.add(it) }
         }
 
-        return ordered.asSequence()
+        val filtered = ordered.asSequence()
             .filter { info ->
                 val packageName = info.applicationInfo.packageName
                 !(packageName == foregroundPackage && info.user.getIdentifier() == userId) &&
                     packageName !in blacklist
             }
             .distinctBy { entryKey(it.user.getIdentifier(), it.applicationInfo.packageName) }
-            .take(MAX_ENTRIES)
+
+        val limited = if (configured.isNotEmpty()) filtered else filtered.take(MAX_ENTRIES)
+        return limited
             .mapNotNull { info -> toApp(info) }
             .toList()
+    }
+
+    /**
+     * Loads the sidebar resident apps (user-configured list up to [MAX_RESIDENT_APPS], or default
+     * auto-populated apps when no custom list has been saved). Recent apps remain in the expanded
+     * app library via [loadLibrarySections].
+     */
+    fun loadSidebarSections(
+        context: Context,
+        userId: Int,
+        foregroundPackage: String?,
+        recentPackages: List<String>
+    ): SidebarSections {
+        val byKey = getCachedInstalled(context, userId)
+        val savedEntries = SmartSidebarConfig.getApps(context.contentResolver, userId)
+        if (byKey.isEmpty()) {
+            return SidebarSections(emptyList(), emptyList(), savedEntries)
+        }
+
+        val blacklist = SmartSidebarConfig.getBlacklist(context.contentResolver, userId).toSet()
+        fun isEligible(item: CachedInstalledApp): Boolean {
+            return !(item.packageName == foregroundPackage && item.userId == userId) &&
+                item.packageName !in blacklist
+        }
+
+        val residentItems = ArrayList<CachedInstalledApp>()
+        val residentKeys = HashSet<String>()
+        if (savedEntries.isNotEmpty()) {
+            for (entry in savedEntries) {
+                val pkg = SmartSidebarConfig.appEntryComponent(entry).substringBefore('/')
+                val entryUser = SmartSidebarConfig.appEntryUserId(entry)
+                val item = if (entryUser < 0) {
+                    byKey[entryKey(userId, pkg)]
+                } else {
+                    byKey[entryKey(entryUser, pkg)] ?: byKey[entryKey(userId, pkg)]
+                }
+                if (item != null && isEligible(item) && residentKeys.add(item.key)) {
+                    residentItems.add(item)
+                }
+            }
+        } else {
+            for (pkg in recentPackages) {
+                val item = byKey[entryKey(userId, pkg)] ?: continue
+                if (isEligible(item) && residentItems.size < MAX_ENTRIES && residentKeys.add(item.key)) {
+                    residentItems.add(item)
+                }
+            }
+            byKey.values.asSequence()
+                .filter { item -> isEligible(item) && item.key !in residentKeys }
+                .sortedBy { it.label.toString().lowercase() }
+                .take((MAX_ENTRIES - residentItems.size).coerceAtLeast(0))
+                .forEach { item ->
+                    if (residentKeys.add(item.key)) {
+                        residentItems.add(item)
+                    }
+                }
+        }
+
+        val residents = residentItems.take(MAX_RESIDENT_APPS).map { it.toSidebarApp() }
+        return SidebarSections(emptyList(), residents, savedEntries)
+    }
+
+    /**
+     * Loads all launchable apps eligible for the expanded app library, plus up to
+     * [MAX_LIBRARY_RECENTS] recent apps, excluding the sidebar app itself, blacklisted packages,
+     * and the foreground app of the current user.
+     */
+    fun loadLibrarySections(
+        context: Context,
+        userId: Int,
+        foregroundPackage: String?,
+        recentPackages: List<String>
+    ): LibrarySections {
+        val byKey = getCachedInstalled(context, userId)
+        if (byKey.isEmpty()) {
+            return LibrarySections(emptyList(), emptyList())
+        }
+        val blacklist = SmartSidebarConfig.getBlacklist(context.contentResolver, userId).toSet()
+
+        fun isEligible(item: CachedInstalledApp): Boolean {
+            return !(item.packageName == foregroundPackage && item.userId == userId) &&
+                item.packageName !in blacklist
+        }
+
+        val recents = ArrayList<App>()
+        val seenRecent = HashSet<String>()
+        for (pkg in recentPackages) {
+            if (recents.size >= MAX_LIBRARY_RECENTS) break
+            val item = byKey[entryKey(userId, pkg)] ?: continue
+            if (isEligible(item) && seenRecent.add(item.key)) {
+                recents.add(item.toLibraryApp())
+            }
+        }
+
+        val allApps = byKey.values.asSequence()
+            .filter { isEligible(it) }
+            .map { it.toLibraryApp() }
+            .sortedBy { it.label.toString().lowercase() }
+            .toList()
+
+        return LibrarySections(recents, allApps)
     }
 
     /** Cloned or secondary profile applications get a suffix so they can be told apart. */
@@ -215,12 +415,12 @@ object SidebarApps {
         return result
     }
 
-    private fun toApp(info: LauncherActivityInfo): App? {
+    private fun toApp(info: LauncherActivityInfo, label: CharSequence = info.label): App? {
         return try {
             App(
                 component = info.componentName,
                 packageName = info.applicationInfo.packageName,
-                label = info.label,
+                label = label,
                 icon = info.getBadgedIcon(0),
                 userHandle = info.user
             )

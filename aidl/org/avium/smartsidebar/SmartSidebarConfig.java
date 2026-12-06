@@ -73,6 +73,11 @@ public final class SmartSidebarConfig {
         return SystemProperties.getBoolean(SYS_PROP_ENABLED, false);
     }
 
+    /** Writes the master switch system property (requires platform_app / system_app). */
+    public static void setEnabled(boolean enabled) {
+        SystemProperties.set(SYS_PROP_ENABLED, enabled ? "1" : "0");
+    }
+
     public static int getSide(ContentResolver cr, int userId) {
         final int value = Settings.System.getIntForUser(
                 cr, KEY_SIDE, DEFAULT_SIDE, userId);

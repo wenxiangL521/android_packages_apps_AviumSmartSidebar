@@ -56,6 +56,10 @@ android_app {
     static_libs: [
         "smart-sidebar-api",
         "kotlin-stdlib",
+        "androidx.activity_activity",
+        "androidx.preference_preference",
+        "androidx.recyclerview_recyclerview",
+        "SettingsLib",
     ],
 
     required: ["privapp_whitelist_org.avium.smartsidebar"],

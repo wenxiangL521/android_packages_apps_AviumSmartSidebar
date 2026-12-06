@@ -6,6 +6,7 @@
     <string name="settings_title">智慧多窗</string>
 
     <string name="launch_failed">無法開啟應用程式</string>
+    <string name="launch_blacklisted">該應用程式在黑名單中，不允許以小視窗開啟</string>
     <string name="split_unsupported">目前場景不支援分割畫面</string>
 
     <string name="section_panel">側邊欄</string>
@@ -30,7 +31,7 @@
     <string name="manage_apps_title">側邊欄應用程式</string>
     <string name="manage_apps_summary">新增、移除與排序</string>
     <string name="blacklist_title">黑名單</string>
-    <string name="blacklist_summary">永遠不顯示、也不允許小窗的套件名稱</string>
+    <string name="blacklist_summary">不會顯示在側邊欄與應用程式庫中，也不允許小視窗</string>
 
     <string name="section_debug">偵錯</string>
     <string name="test_mini_window_title">開啟小窗</string>
@@ -39,6 +40,7 @@
     <string name="value_dp">%1$d dp</string>
     <string name="value_ms">%1$d 毫秒</string>
 
+    <string name="master_switch_title">開啟智慧多窗</string>
     <string name="master_switch_off">總開關未開啟，請先開啟「智慧多窗」開關。</string>
     <string name="search_apps">搜尋應用程式</string>
     <string name="launch_mode_title">啟動方式</string>
@@ -48,6 +50,17 @@
     <string name="picker_selected">側邊欄中</string>
     <string name="picker_selected_count">側邊欄中 (%1$d/%2$d)</string>
     <string name="picker_selected_overflow">側邊欄中 (%1$d · 僅顯示前 %2$d 個)</string>
+    <string name="picker_blacklist_selected_count">黑名單中 (%1$d)</string>
     <string name="picker_more_apps">更多應用程式</string>
     <string name="profile_clone">分身</string>
+    <string name="all_apps_title">全部應用程式</string>
+    <string name="library_section_title">全部小視窗應用程式</string>
+    <string name="library_edit_hint">點按 + 新增至側邊欄，右側點按 − 移除或長按拖曳排序</string>
+    <string name="library_edit_button">編輯側邊欄應用程式</string>
+    <string name="library_done_button">完成編輯</string>
+    <string name="library_back_button">返回</string>
+    <string name="library_empty">沒有符合的應用程式</string>
+    <string name="library_recent_title">最近使用</string>
+    <string name="library_search_results">搜尋結果</string>
+    <string name="sidebar_limit_reached">側邊欄最多可釘選 %1$d 個應用程式</string>
 </resources>

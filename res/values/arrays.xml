@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 The AviumUI Project
+     Licensed under the Apache License, Version 2.0 (the "License"); -->
+<resources>
+    <string-array name="side_entries">
+        <item>@string/side_left</item>
+        <item>@string/side_right</item>
+        <item>@string/side_both</item>
+    </string-array>
+
+    <string-array name="side_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+</resources>

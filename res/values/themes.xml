@@ -15,4 +15,8 @@
     <!-- Panel surfaces: colours come from the DayNight theme at runtime, like the AviumUI app
          pickers do (theme.resolveAttribute(android.R.attr.colorBackground / textColorPrimary)). -->
     <style name="Theme.AviumSidebar.Panel" parent="@android:style/Theme.DeviceDefault.DayNight" />
+
+    <!-- Settings page: inherits SettingsLib's SubSettingsBase so it matches System Settings and
+         FeatureSettings (Material 3 Expressive collapsing toolbar, dynamic colours & cards). -->
+    <style name="Theme.AviumSidebar.Settings" parent="Theme.SubSettingsBase" />
 </resources>

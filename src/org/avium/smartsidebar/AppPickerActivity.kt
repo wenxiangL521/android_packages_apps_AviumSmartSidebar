@@ -17,7 +17,6 @@
 package org.avium.smartsidebar
 
 import android.app.Activity
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherActivityInfo
@@ -30,20 +29,23 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.UserHandle
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
-import android.view.DragEvent
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.view.animation.OvershootInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -55,6 +57,7 @@ import org.avium.smartsidebar.util.SidebarApps
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.min
 
 /**
@@ -73,26 +76,72 @@ class AppPickerActivity : Activity() {
     private var blacklistMode = false
     private val selected = ArrayList<Entry>()
     private val others = ArrayList<Entry>()
+    private lateinit var overlayRoot: FrameLayout
     private lateinit var selectedLabel: TextView
     private lateinit var selectedAdapter: AppGridAdapter
     private lateinit var othersAdapter: AppGridAdapter
     private lateinit var selectedGrid: GridView
+    private lateinit var dragOverlay: LinearLayout
+    private lateinit var dragOverlayIcon: ImageView
+    private lateinit var dragOverlayLabel: TextView
 
     private var query: String = ""
+    private var isDragging = false
     private var dragFrom = -1
     private var draggedEntry: Entry? = null
-    private var lastDragTarget: Entry? = null
-    private var pendingDragCell: View? = null
+    private var draggingKey: String? = null
+    private var settlingKey: String? = null
     private var pendingDragPosition = -1
-    private var downX = 0f
-    private var downY = 0f
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var lastRawX = 0f
+    private var lastRawY = 0f
+    private var lastEventX = 0f
+    private var lastEventY = 0f
+    private var dragOffsetX = 0f
+    private var dragOffsetY = 0f
+    private var autoScrolling = false
+    private var pendingShoveListener: ViewTreeObserver.OnPreDrawListener? = null
+    private val shoveInterpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
     private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop }
+    private val dragStartSlop by lazy { maxOf(touchSlop, dp(12)) }
     private val pendingDragRunnable = Runnable {
-        val cell = pendingDragCell
         val position = pendingDragPosition
         cancelPendingDrag()
-        if (cell != null && position >= 0) {
-            startReordering(cell, position)
+        if (position >= 0) {
+            startReordering(position)
+        }
+    }
+    private val autoScrollRunnable = object : Runnable {
+        override fun run() {
+            if (!isDragging) {
+                autoScrolling = false
+                return
+            }
+            val gridLoc = IntArray(2)
+            selectedGrid.getLocationOnScreen(gridLoc)
+            val localY = lastRawY - gridLoc[1]
+            val edgeZone = dp(40).toFloat()
+            val maxSpeed = dp(9).toFloat()
+            val delta = when {
+                localY < edgeZone && selectedGrid.canScrollVertically(-1) -> {
+                    val ratio = ((edgeZone - localY) / edgeZone).coerceIn(0.15f, 1f)
+                    -(maxSpeed * ratio).toInt().coerceAtLeast(1)
+                }
+
+                localY > selectedGrid.height - edgeZone && selectedGrid.canScrollVertically(1) -> {
+                    val ratio = ((localY - (selectedGrid.height - edgeZone)) / edgeZone)
+                        .coerceIn(0.15f, 1f)
+                    (maxSpeed * ratio).toInt().coerceAtLeast(1)
+                }
+
+                else -> 0
+            }
+            if (delta != 0) {
+                selectedGrid.scrollListBy(delta)
+                evaluateDragSwap(lastRawX, lastRawY)
+            }
+            selectedGrid.postOnAnimation(this)
         }
     }
 
@@ -142,13 +191,37 @@ class AppPickerActivity : Activity() {
         ))
 
         root.addView(buildDoneButton())
-        setContentView(root)
+
+        dragOverlay = buildDragOverlay()
+        overlayRoot = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            addView(
+                root,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            addView(
+                dragOverlay,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.START
+                )
+            )
+        }
+        setContentView(overlayRoot)
         refresh()
         loadEntriesAsync()
     }
 
     override fun onDestroy() {
         cancelPendingDrag()
+        stopAutoScroll()
+        clearPendingShoveListener()
+        finishPendingSettle()
         loader.shutdownNow()
         super.onDestroy()
     }
@@ -174,11 +247,52 @@ class AppPickerActivity : Activity() {
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
             this.adapter = adapter
             setPadding(0, dp(4), 0, dp(4))
-            setOnDragListener { _, event -> onGridDrag(event) }
+        }
+    }
+
+    private fun buildDragOverlay(): LinearLayout {
+        val accentColor = resolveThemeColor(android.R.attr.colorAccent, 0xFF4F6FFF.toInt())
+        val labelColor = resolveThemeColor(android.R.attr.textColorPrimary, Color.WHITE)
+        val iconContainer = FrameLayout(this)
+        dragOverlayIcon = ImageView(this)
+        iconContainer.addView(
+            dragOverlayIcon,
+            FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER)
+        )
+        val badge = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(accentColor)
+            }
+        }
+        iconContainer.addView(
+            badge,
+            FrameLayout.LayoutParams(dp(18), dp(18), Gravity.BOTTOM or Gravity.END)
+        )
+        dragOverlayLabel = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, 0)
+            setTextColor(labelColor)
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            elevation = dp(12).toFloat()
+            visibility = View.GONE
+            addView(iconContainer, LinearLayout.LayoutParams(dp(56), dp(56)))
+            addView(
+                dragOverlayLabel,
+                LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
         }
     }
 
     private fun refresh() {
+        if (isDragging) finishDrag()
+        finishPendingSettle()
         val visibleSelected = filter(selected)
         selectedAdapter.submit(visibleSelected)
         othersAdapter.submit(filter(others))
@@ -197,7 +311,7 @@ class AppPickerActivity : Activity() {
 
     private fun updateSelectedHeader() {
         if (blacklistMode) {
-            selectedLabel.text = getString(R.string.picker_selected)
+            selectedLabel.text = getString(R.string.picker_blacklist_selected_count, selected.size)
             return
         }
         val count = selected.size
@@ -253,92 +367,297 @@ class AppPickerActivity : Activity() {
     }
 
     // ------------------------------------------------------------------------------------
-    // Drag to reorder
+    // Drag to reorder (direct touch overlay + OnPreDrawListener 2D shove animation)
     // ------------------------------------------------------------------------------------
 
-    private fun startReordering(cell: View, position: Int) {
+    private fun startReordering(position: Int) {
+        if (isDragging || blacklistMode || query.isNotEmpty() || selected.size < 2) return
         val shown = selectedAdapter.items()
         val entry = shown.getOrNull(position) ?: return
-        dragFrom = selected.indexOf(entry)
+        val indexInSelected = selected.indexOf(entry)
+        if (indexInSelected < 0) return
+        val childIndex = position - selectedGrid.firstVisiblePosition
+        val cell = selectedGrid.getChildAt(childIndex) ?: return
+
+        finishPendingSettle()
+        isDragging = true
+        dragFrom = indexInSelected
         draggedEntry = entry
-        lastDragTarget = null
-        if (dragFrom < 0) return
-        cell.startDragAndDrop(
-            ClipData.newPlainText("", ""), View.DragShadowBuilder(cell), null, 0
-        )
+        draggingKey = entry.key
+
+        selectedGrid.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        cancelChildTouch()
+
+        val overlayLoc = IntArray(2)
+        val cellLoc = IntArray(2)
+        overlayRoot.getLocationOnScreen(overlayLoc)
+        cell.getLocationOnScreen(cellLoc)
+
+        dragOverlayIcon.setImageDrawable(entry.icon)
+        dragOverlayLabel.text = entry.label
+        val lp = dragOverlay.layoutParams as FrameLayout.LayoutParams
+        val targetWidth = cell.width.takeIf { it > 0 } ?: dp(72)
+        if (lp.width != targetWidth) {
+            lp.width = targetWidth
+            dragOverlay.layoutParams = lp
+        }
+
+        dragOffsetX = lastRawX - cellLoc[0]
+        dragOffsetY = lastRawY - cellLoc[1]
+        dragOverlay.animate().cancel()
+        dragOverlay.translationX = (cellLoc[0] - overlayLoc[0]).toFloat()
+        dragOverlay.translationY = (cellLoc[1] - overlayLoc[1]).toFloat()
+        dragOverlay.scaleX = 1f
+        dragOverlay.scaleY = 1f
+        dragOverlay.alpha = 1f
+        dragOverlay.visibility = View.VISIBLE
+        dragOverlay.animate()
+            .scaleX(DRAG_LIFT_SCALE)
+            .scaleY(DRAG_LIFT_SCALE)
+            .alpha(0.96f)
+            .setDuration(DRAG_LIFT_MS)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+
+        cell.animate().cancel()
+        cell.translationX = 0f
+        cell.translationY = 0f
+        cell.visibility = View.INVISIBLE
+
+        startAutoScroll()
     }
 
-    /** Visible cell positions keyed by profile-aware [Entry.key]. */
-    private fun captureCellPositions(): Map<String, PointF> {
+    private fun cancelChildTouch() {
+        val now = SystemClock.uptimeMillis()
+        val cancel = MotionEvent.obtain(
+            now, now, MotionEvent.ACTION_CANCEL, lastEventX, lastEventY, 0
+        )
+        super.dispatchTouchEvent(cancel)
+        cancel.recycle()
+    }
+
+    private fun updateDrag(rawX: Float, rawY: Float) {
+        lastRawX = rawX
+        lastRawY = rawY
+        val overlayLoc = IntArray(2)
+        overlayRoot.getLocationOnScreen(overlayLoc)
+        dragOverlay.translationX = (rawX - overlayLoc[0]) - dragOffsetX
+        dragOverlay.translationY = (rawY - overlayLoc[1]) - dragOffsetY
+        evaluateDragSwap(rawX, rawY)
+    }
+
+    /** Captures each visible cell's live visual coordinates (`left + tx`, `top + ty`). */
+    private fun captureCellVisualPositions(): Map<String, PointF> {
         val shown = selectedAdapter.items()
         val firstVisible = selectedGrid.firstVisiblePosition
-        val result = HashMap<String, PointF>()
+        val result = HashMap<String, PointF>(selectedGrid.childCount)
         for (index in 0 until selectedGrid.childCount) {
             val child = selectedGrid.getChildAt(index) ?: continue
             val entry = shown.getOrNull(firstVisible + index) ?: continue
-            result[entry.key] = PointF(child.left.toFloat(), child.top.toFloat())
+            result[entry.key] = PointF(
+                child.left + child.translationX,
+                child.top + child.translationY
+            )
         }
         return result
     }
 
-    private fun animateShove(before: Map<String, PointF>) {
-        val shown = selectedAdapter.items()
-        val firstVisible = selectedGrid.firstVisiblePosition
-        for (index in 0 until selectedGrid.childCount) {
-            val child = selectedGrid.getChildAt(index) ?: continue
-            val entry = shown.getOrNull(firstVisible + index) ?: continue
-            val previous = before[entry.key] ?: continue
-            val dx = previous.x - child.left
-            val dy = previous.y - child.top
-            if (dx == 0f && dy == 0f) continue
-            child.animate().cancel()
-            child.translationX = dx
-            child.translationY = dy
-            child.animate()
-                .translationX(0f)
-                .translationY(0f)
-                .setDuration(SHOVE_DURATION_MS)
-                .setInterpolator(OvershootInterpolator(1.1f))
-                .start()
+    /**
+     * Animates every displaced cell in both X and Y on the exact pre-draw pass immediately after
+     * `GridView` completes layout for the reordered list, eliminating `post()`-before-layout misses
+     * and recycled-view glitches.
+     */
+    private fun scheduleShove(before: Map<String, PointF>) {
+        clearPendingShoveListener()
+        val vto = selectedGrid.viewTreeObserver
+        if (!vto.isAlive) return
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                clearPendingShoveListener()
+                val shown = selectedAdapter.items()
+                val firstVisible = selectedGrid.firstVisiblePosition
+                for (index in 0 until selectedGrid.childCount) {
+                    val child = selectedGrid.getChildAt(index) ?: continue
+                    val entry = shown.getOrNull(firstVisible + index) ?: continue
+                    child.animate().cancel()
+                    child.translationX = 0f
+                    child.translationY = 0f
+                    if (entry.key == draggingKey) {
+                        child.visibility = View.INVISIBLE
+                        continue
+                    }
+                    child.visibility = View.VISIBLE
+                    val previous = before[entry.key] ?: continue
+                    val dx = previous.x - child.left
+                    val dy = previous.y - child.top
+                    if (abs(dx) < 0.5f && abs(dy) < 0.5f) continue
+                    child.translationX = dx
+                    child.translationY = dy
+                    child.animate()
+                        .translationX(0f)
+                        .translationY(0f)
+                        .setDuration(SHOVE_DURATION_MS)
+                        .setInterpolator(shoveInterpolator)
+                        .start()
+                }
+                return true
+            }
+        }
+        pendingShoveListener = listener
+        vto.addOnPreDrawListener(listener)
+    }
+
+    private fun clearPendingShoveListener() {
+        val listener = pendingShoveListener ?: return
+        pendingShoveListener = null
+        val vto = selectedGrid.viewTreeObserver
+        if (vto.isAlive) {
+            vto.removeOnPreDrawListener(listener)
+        }
+    }
+
+    private fun startAutoScroll() {
+        if (!autoScrolling) {
+            autoScrolling = true
+            selectedGrid.postOnAnimation(autoScrollRunnable)
+        }
+    }
+
+    private fun stopAutoScroll() {
+        if (autoScrolling) {
+            autoScrolling = false
+            selectedGrid.removeCallbacks(autoScrollRunnable)
+        }
+    }
+
+    private fun finishDrag() {
+        stopAutoScroll()
+        clearPendingShoveListener()
+        val finalIndex = dragFrom
+        val key = draggingKey
+        isDragging = false
+        dragFrom = -1
+        draggedEntry = null
+        persist()
+
+        val destChild = if (finalIndex >= 0) {
+            selectedGrid.getChildAt(finalIndex - selectedGrid.firstVisiblePosition)
+        } else {
+            null
+        }
+        if (destChild == null || key == null) {
+            draggingKey = null
+            settlingKey = null
+            dragOverlay.animate().cancel()
+            dragOverlay.visibility = View.GONE
+            dragOverlay.scaleX = 1f
+            dragOverlay.scaleY = 1f
+            dragOverlay.alpha = 1f
+            revealAllSelectedCells()
+            return
+        }
+
+        settlingKey = key
+        val overlayLoc = IntArray(2)
+        val destLoc = IntArray(2)
+        overlayRoot.getLocationOnScreen(overlayLoc)
+        destChild.getLocationOnScreen(destLoc)
+        val destX = (destLoc[0] - overlayLoc[0]).toFloat()
+        val destY = (destLoc[1] - overlayLoc[1]).toFloat()
+
+        dragOverlay.animate().cancel()
+        dragOverlay.animate()
+            .translationX(destX)
+            .translationY(destY)
+            .scaleX(1f)
+            .scaleY(1f)
+            .alpha(1f)
+            .setDuration(DRAG_SETTLE_MS)
+            .setInterpolator(shoveInterpolator)
+            .withEndAction {
+                if (settlingKey == key) {
+                    finishPendingSettle()
+                }
+            }
+            .start()
+    }
+
+    private fun finishPendingSettle() {
+        if (settlingKey == null && draggingKey == null) return
+        settlingKey = null
+        draggingKey = null
+        dragOverlay.animate().cancel()
+        dragOverlay.visibility = View.GONE
+        dragOverlay.scaleX = 1f
+        dragOverlay.scaleY = 1f
+        dragOverlay.alpha = 1f
+        revealAllSelectedCells()
+    }
+
+    private fun revealAllSelectedCells() {
+        if (!::selectedGrid.isInitialized) return
+        for (i in 0 until selectedGrid.childCount) {
+            selectedGrid.getChildAt(i)?.visibility = View.VISIBLE
         }
     }
 
     /**
-     * Long press detection is handled here rather than through GridView's long click listener,
-     * which does not fire reliably alongside clickable child cells.
+     * Long press and drag tracking are handled here so dragging is direct, lag-free, and never
+     * conflicts with GridView recycling or clickable child cells.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (!blacklistMode && query.isEmpty() && ::selectedAdapter.isInitialized) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    lastRawX = ev.rawX
+                    lastRawY = ev.rawY
+                    lastEventX = ev.x
+                    lastEventY = ev.y
+                    if (settlingKey != null) {
+                        finishPendingSettle()
+                    }
                     val hit = findSelectedCell(ev.rawX, ev.rawY)
-                    if (hit != null) {
-                        pendingDragCell = hit.first
+                    if (hit != null && selected.size >= 2) {
                         pendingDragPosition = hit.second
-                        pendingDragCell?.postDelayed(pendingDragRunnable, DRAG_START_DELAY_MS)
+                        mainHandler.removeCallbacks(pendingDragRunnable)
+                        mainHandler.postDelayed(pendingDragRunnable, DRAG_START_DELAY_MS)
                     }
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    if (abs(ev.x - downX) > touchSlop || abs(ev.y - downY) > touchSlop) {
+                    lastRawX = ev.rawX
+                    lastRawY = ev.rawY
+                    lastEventX = ev.x
+                    lastEventY = ev.y
+                    if (isDragging) {
+                        updateDrag(ev.rawX, ev.rawY)
+                        return true
+                    }
+                    if (pendingDragPosition >= 0 &&
+                        (abs(ev.rawX - downRawX) > dragStartSlop ||
+                            abs(ev.rawY - downRawY) > dragStartSlop)
+                    ) {
                         cancelPendingDrag()
                     }
                 }
 
                 MotionEvent.ACTION_UP,
-                MotionEvent.ACTION_CANCEL -> cancelPendingDrag()
+                MotionEvent.ACTION_CANCEL -> {
+                    cancelPendingDrag()
+                    if (isDragging) {
+                        finishDrag()
+                        return true
+                    }
+                }
             }
-        }
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-            downX = ev.x
-            downY = ev.y
         }
         return super.dispatchTouchEvent(ev)
     }
 
     private fun cancelPendingDrag() {
-        pendingDragCell?.removeCallbacks(pendingDragRunnable)
-        pendingDragCell = null
+        mainHandler.removeCallbacks(pendingDragRunnable)
         pendingDragPosition = -1
     }
 
@@ -360,63 +679,69 @@ class AppPickerActivity : Activity() {
         return null
     }
 
-    /**
-     * One drag listener on the grid instead of one per cell so recycled cells never report stale
-     * swap positions.
-     */
-    private fun onGridDrag(event: DragEvent): Boolean {
-        return when (event.action) {
-            DragEvent.ACTION_DRAG_STARTED -> true
-            DragEvent.ACTION_DRAG_LOCATION -> {
-                onDragMoved(event.x, event.y)
-                true
-            }
+    /** Evaluates whether the dragged overlay has entered a new grid slot and shoves smoothly. */
+    private fun evaluateDragSwap(rawX: Float, rawY: Float) {
+        if (!isDragging || dragFrom < 0 || blacklistMode) return
+        val location = IntArray(2)
+        selectedGrid.getLocationOnScreen(location)
+        val localX = rawX - location[0] + selectedGrid.scrollX
+        val localY = rawY - location[1] + selectedGrid.scrollY
 
-            DragEvent.ACTION_DRAG_ENDED -> {
-                dragFrom = -1
-                draggedEntry = null
-                lastDragTarget = null
-                persist()
-                true
-            }
+        val to = findTargetSlot(localX, localY)
+        if (to < 0 || to == dragFrom || to >= selected.size) return
 
-            else -> true
-        }
-    }
-
-    /** Swap the dragged entry with the entry under the finger, once per newly entered entry. */
-    private fun onDragMoved(x: Float, y: Float) {
-        if (dragFrom < 0 || blacklistMode) return
-        val hit = cellEntryAt(x, y) ?: return
-        if (hit.second == draggedEntry) {
-            lastDragTarget = null
-            return
-        }
-        if (hit.second == lastDragTarget) return
-        lastDragTarget = hit.second
-        val to = selected.indexOf(hit.second)
-        if (to < 0 || to == dragFrom) return
-        val before = captureCellPositions()
+        val before = captureCellVisualPositions()
         val item = selected.removeAt(dragFrom)
         selected.add(to, item)
         dragFrom = to
-        selectedAdapter.submit(filter(selected))
-        selectedGrid.post { animateShove(before) }
+        selectedAdapter.submit(ArrayList(selected))
+        selectedGrid.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        scheduleShove(before)
     }
 
-    /** Adapter position and entry under local coordinates of [selectedGrid]. */
-    private fun cellEntryAt(x: Float, y: Float): Pair<Int, Entry>? {
-        val shown = selectedAdapter.items()
+    /**
+     * Resolves target slot from un-translated `child.left/top/right/bottom` with a 12% inner
+     * hysteresis inset so active 2D shove animations never cause ping-pong swap oscillation.
+     */
+    private fun findTargetSlot(localX: Float, localY: Float): Int {
+        val count = selectedGrid.childCount
+        if (count == 0) return -1
         val firstVisible = selectedGrid.firstVisiblePosition
-        for (index in 0 until selectedGrid.childCount) {
+        var bestPos = -1
+        var bestChild: View? = null
+        var bestDist = Float.MAX_VALUE
+        for (index in 0 until count) {
             val child = selectedGrid.getChildAt(index) ?: continue
-            if (x >= child.left && x < child.right && y >= child.top && y < child.bottom) {
-                val position = firstVisible + index
-                val entry = shown.getOrNull(position) ?: continue
-                return position to entry
+            val cx = (child.left + child.right) * 0.5f
+            val cy = (child.top + child.bottom) * 0.5f
+            val dist = hypot((localX - cx).toDouble(), (localY - cy).toDouble()).toFloat()
+            if (dist < bestDist) {
+                bestDist = dist
+                bestPos = firstVisible + index
+                bestChild = child
             }
         }
-        return null
+        if (bestPos < 0 || bestPos == dragFrom || bestChild == null) return bestPos
+
+        // Allow dropping into trailing empty space on the last row to move to the end.
+        if (bestPos == selected.lastIndex &&
+            localX >= bestChild.right && localY >= bestChild.top
+        ) {
+            return bestPos
+        }
+
+        val insetX = bestChild.width * GRID_HYSTERESIS_FRACTION
+        val insetY = bestChild.height * GRID_HYSTERESIS_FRACTION
+        val col = bestPos % COLUMNS
+        val row = bestPos / COLUMNS
+        val lastRow = selected.lastIndex / COLUMNS
+        val leftBound = if (col == 0) Float.NEGATIVE_INFINITY else bestChild.left + insetX
+        val rightBound = if (col == COLUMNS - 1) Float.POSITIVE_INFINITY else bestChild.right - insetX
+        val topBound = if (row == 0) Float.NEGATIVE_INFINITY else bestChild.top + insetY
+        val bottomBound = if (row == lastRow) Float.POSITIVE_INFINITY else bestChild.bottom - insetY
+        val insideInner = localX >= leftBound && localX <= rightBound &&
+            localY >= topBound && localY <= bottomBound
+        return if (insideInner) bestPos else dragFrom
     }
 
     // ------------------------------------------------------------------------------------
@@ -429,16 +754,28 @@ class AppPickerActivity : Activity() {
         val currentUser = userId
 
         loader.execute {
+            val blacklist = SmartSidebarConfig.getBlacklist(appContext.contentResolver, currentUser)
+            val blacklistedPackages = blacklist.toSet()
             val configured: List<String> = if (isBlacklist) {
-                SmartSidebarConfig.getBlacklist(appContext.contentResolver, currentUser)
+                blacklist
             } else {
                 SmartSidebarConfig.getApps(appContext.contentResolver, currentUser)
             }
             val installed = SidebarApps.loadAllInstalled(appContext, currentUser)
             val userInfoCache = HashMap<Int, UserInfo?>()
             val byKey = LinkedHashMap<String, Entry>(installed.size)
+            val seenBlacklistPackages = HashSet<String>()
 
             for ((entryKey, info) in installed) {
+                val pkg = info.applicationInfo.packageName
+                if (isBlacklist) {
+                    // Blacklist is stored per package name, so show one entry per package
+                    // (preferring the current user, which loadAllInstalled enumerates first)
+                    // to avoid leaving a cloned duplicate behind when unselecting.
+                    if (!seenBlacklistPackages.add(pkg)) continue
+                } else if (pkg in blacklistedPackages) {
+                    continue
+                }
                 val icon = try {
                     info.getBadgedIcon(0)
                 } catch (e: Exception) {
@@ -446,8 +783,12 @@ class AppPickerActivity : Activity() {
                 }
                 byKey[entryKey] = Entry(
                     info = info,
-                    packageName = info.applicationInfo.packageName,
-                    label = SidebarApps.decoratedLabel(appContext, info, currentUser, userInfoCache),
+                    packageName = pkg,
+                    label = if (isBlacklist) {
+                        info.label
+                    } else {
+                        SidebarApps.decoratedLabel(appContext, info, currentUser, userInfoCache)
+                    },
                     icon = icon,
                     userId = info.user.getIdentifier()
                 )
@@ -456,12 +797,12 @@ class AppPickerActivity : Activity() {
             val loadedSelected = ArrayList<Entry>()
             val selectedKeys = HashSet<String>()
             if (isBlacklist) {
-                val blacklistedPackages = configured.toSet()
                 for (entry in byKey.values) {
                     if (entry.packageName in blacklistedPackages && selectedKeys.add(entry.key)) {
                         loadedSelected.add(entry)
                     }
                 }
+                loadedSelected.sortBy { it.label.toString().lowercase(Locale.getDefault()) }
             } else {
                 for (raw in configured) {
                     val pkg = SmartSidebarConfig.appEntryComponent(raw).substringBefore('/')
@@ -663,6 +1004,11 @@ class AppPickerActivity : Activity() {
             val entry = items[position]
             holder.icon.setImageDrawable(entry.icon)
             holder.label.text = entry.label
+            cell.visibility = if (isSelectedSection && entry.key == draggingKey) {
+                View.INVISIBLE
+            } else {
+                View.VISIBLE
+            }
             cell.setOnClickListener { onToggle(entry) }
             return cell
         }
@@ -700,8 +1046,12 @@ class AppPickerActivity : Activity() {
         private const val WINDOW_SCRIM_ALPHA = 0xB3
         private const val ROW_HEIGHT_DP = 92
         private const val MAX_SELECTED_FRACTION = 0.42f
-        private const val DRAG_START_DELAY_MS = 350L
-        private const val SHOVE_DURATION_MS = 220L
+        private const val DRAG_START_DELAY_MS = 200L
+        private const val DRAG_LIFT_MS = 130L
+        private const val DRAG_SETTLE_MS = 165L
+        private const val DRAG_LIFT_SCALE = 1.14f
+        private const val GRID_HYSTERESIS_FRACTION = 0.12f
+        private const val SHOVE_DURATION_MS = 240L
         const val EXTRA_BLACKLIST = "blacklist"
 
         fun intentFor(context: Context, blacklist: Boolean): Intent {

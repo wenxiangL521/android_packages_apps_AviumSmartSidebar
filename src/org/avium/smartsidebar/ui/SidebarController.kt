@@ -28,11 +28,11 @@ import android.os.Looper
 import android.os.SystemClock
 import android.os.UserHandle
 import android.util.Log
+import android.view.ContextThemeWrapper
 import android.view.Display
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Toast
-import org.avium.smartsidebar.AppPickerActivity
 import org.avium.smartsidebar.ISmartSidebarHost
 import org.avium.smartsidebar.R
 import org.avium.smartsidebar.SmartSidebarConfig
@@ -70,8 +70,12 @@ class SidebarController(private val context: Context) {
     private var hostDeathRecipient: IBinder.DeathRecipient? = null
 
     private var panel: SidebarPanelView? = null
+    private var panelParams: WindowManager.LayoutParams? = null
+    private var lastAppliedBlurPx = 0
     private var panelLeft = true
     private var showGeneration = 0
+    private var currentResidentApps: List<SidebarApps.App> = emptyList()
+    private var configuredEntries: MutableList<String> = ArrayList()
 
     private var allowed = false
     private var foregroundPackage: String? = null
@@ -79,6 +83,41 @@ class SidebarController(private val context: Context) {
     private var userId = UserHandle.USER_SYSTEM
 
     private var lastOpenUptime = 0L
+
+    private val launcherApps: LauncherApps? by lazy {
+        context.getSystemService(LauncherApps::class.java)
+    }
+
+    private val packageCallback = object : LauncherApps.Callback() {
+        override fun onPackageRemoved(packageName: String, user: UserHandle) =
+            SidebarApps.invalidateCache()
+
+        override fun onPackageAdded(packageName: String, user: UserHandle) =
+            SidebarApps.invalidateCache()
+
+        override fun onPackageChanged(packageName: String, user: UserHandle) =
+            SidebarApps.invalidateCache()
+
+        override fun onPackagesAvailable(
+            packageNames: Array<out String>,
+            user: UserHandle,
+            replacing: Boolean
+        ) = SidebarApps.invalidateCache()
+
+        override fun onPackagesUnavailable(
+            packageNames: Array<out String>,
+            user: UserHandle,
+            replacing: Boolean
+        ) = SidebarApps.invalidateCache()
+    }
+
+    init {
+        try {
+            launcherApps?.registerCallback(packageCallback, mainHandler)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to register LauncherApps callback", e)
+        }
+    }
 
     // ------------------------------------------------------------------------------------
     // Binder entry points
@@ -137,7 +176,7 @@ class SidebarController(private val context: Context) {
         if (!left && !SmartSidebarConfig.allowsRightEdge(resolver, userId)) return
 
         lastOpenUptime = now
-        show(left)
+        show(left, y)
     }
 
     fun launchApplication(component: ComponentName?, bounds: Rect?, mode: Int, userId: Int) {
@@ -175,6 +214,10 @@ class SidebarController(private val context: Context) {
         showGeneration++
         val view = panel ?: return
         panel = null
+        panelParams = null
+        lastAppliedBlurPx = 0
+        currentResidentApps = emptyList()
+        configuredEntries.clear()
         try {
             windowManager.removeViewImmediate(view)
         } catch (e: Exception) {
@@ -191,6 +234,12 @@ class SidebarController(private val context: Context) {
 
     /** Called when [org.avium.smartsidebar.SidebarService] is destroyed. */
     fun destroy() {
+        try {
+            launcherApps?.unregisterCallback(packageCallback)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to unregister LauncherApps callback", e)
+        }
+        SidebarApps.invalidateCache()
         shutdown()
         worker.shutdownNow()
     }
@@ -199,7 +248,7 @@ class SidebarController(private val context: Context) {
     // Panel
     // ------------------------------------------------------------------------------------
 
-    private fun show(left: Boolean) {
+    private fun show(left: Boolean, anchorY: Float) {
         collapse()
         val generation = ++showGeneration
         panelLeft = left
@@ -208,28 +257,31 @@ class SidebarController(private val context: Context) {
         val currentUser = userId
 
         worker.execute {
-            val apps = SidebarApps.load(context, currentUser, foreground, recents)
+            val sections = SidebarApps.loadSidebarSections(context, currentUser, foreground, recents)
             mainHandler.post {
                 if (generation != showGeneration) {
                     return@post
                 }
-                attachPanel(left, apps)
+                configuredEntries = sections.savedEntries.toMutableList()
+                currentResidentApps = sections.residents
+                attachPanel(left, anchorY, sections.residents)
             }
         }
     }
 
-    private fun attachPanel(left: Boolean, apps: List<SidebarApps.App>) {
-        val view = SidebarPanelView(displayContext, left)
-        view.bind(apps)
+    private fun attachPanel(
+        left: Boolean,
+        anchorY: Float,
+        residents: List<SidebarApps.App>
+    ) {
+        val themedContext = ContextThemeWrapper(displayContext, R.style.Theme_AviumSidebar_Panel)
+        val view = SidebarPanelView(themedContext, left, anchorY)
+        view.bindResidents(residents)
         view.onAppClicked = { app ->
             collapse()
             launchFloating(app.component, null, userId, app.userId)
         }
-        view.onEditClicked = {
-            collapse()
-            openAppPicker()
-        }
-        view.onDismissRequested = { collapse() }
+        view.onDismissRequested = { collapseAnimated() }
         view.onSplitDrop = { app, zone ->
             collapse()
             val side = if (zone == SidebarPanelView.SplitZone.TOP_OR_LEFT) {
@@ -238,6 +290,26 @@ class SidebarController(private val context: Context) {
                 SmartSidebarContract.SPLIT_SIDE_RIGHT
             }
             requestSplit(app.component, side, app.userId)
+        }
+        view.onLibraryOpened = {
+            setPanelFocusable(focusable = true)
+            loadLibraryAsync(view)
+        }
+        view.onLibraryClosed = {
+            setPanelFocusable(focusable = false)
+            setWindowBlurProgress(0f)
+        }
+        view.onWindowBlurProgress = { progress ->
+            setWindowBlurProgress(progress)
+        }
+        view.onAddResidentApp = { app ->
+            addResidentApp(view, app)
+        }
+        view.onRemoveResidentApp = { app ->
+            removeResidentApp(view, app)
+        }
+        view.onReorderResidentApps = { reordered ->
+            reorderResidentApps(reordered)
         }
 
         val params = buildLayoutParams()
@@ -249,9 +321,179 @@ class SidebarController(private val context: Context) {
             return
         }
         panel = view
+        panelParams = params
         view.markShown(SmartSidebarConfig.isAnimationsEnabled(context.contentResolver, userId))
         notifyHost { it.onPanelShown(left) }
-        if (DEBUG) Log.d(TAG, "panel shown left=$left apps=${apps.size}")
+        if (DEBUG) Log.d(TAG, "panel shown left=$left residents=${residents.size}")
+    }
+
+    private fun loadLibraryAsync(view: SidebarPanelView) {
+        val generation = showGeneration
+        val foreground = foregroundPackage
+        val recents = recentPackages
+        val currentUser = userId
+        worker.execute {
+            val sections = SidebarApps.loadLibrarySections(context, currentUser, foreground, recents)
+            mainHandler.post {
+                if (generation != showGeneration || panel !== view) {
+                    return@post
+                }
+                view.bindLibrary(sections.recents, sections.allApps)
+            }
+        }
+    }
+
+    private fun ensureConfiguredSnapshot() {
+        if (configuredEntries.isEmpty() && currentResidentApps.isNotEmpty()) {
+            for (existing in currentResidentApps) {
+                configuredEntries.add(
+                    SmartSidebarConfig.makeAppEntry(
+                        existing.component.flattenToString(),
+                        existing.userId
+                    )
+                )
+            }
+        }
+    }
+
+    private fun entryKeyOf(raw: String, fallbackUserId: Int): String {
+        val pkg = SmartSidebarConfig.appEntryComponent(raw).substringBefore('/')
+        val entryUser = SmartSidebarConfig.appEntryUserId(raw).let {
+            if (it < 0) fallbackUserId else it
+        }
+        return SidebarApps.entryKey(entryUser, pkg)
+    }
+
+    private fun collapseAnimated() {
+        val view = panel ?: return
+        val animate = SmartSidebarConfig.isAnimationsEnabled(context.contentResolver, userId)
+        view.animateDismiss(animate) {
+            if (panel === view) {
+                collapse()
+            }
+        }
+    }
+
+    private fun addResidentApp(view: SidebarPanelView, app: SidebarApps.App) {
+        val currentUser = userId
+        val targetKey = SidebarApps.entryKey(app.userId, app.packageName)
+        ensureConfiguredSnapshot()
+
+        if (configuredEntries.any { entryKeyOf(it, currentUser) == targetKey }) {
+            return
+        }
+        if (currentResidentApps.size >= SidebarApps.MAX_RESIDENT_APPS) {
+            toast(
+                context.getString(
+                    R.string.sidebar_limit_reached,
+                    SidebarApps.MAX_RESIDENT_APPS
+                )
+            )
+            return
+        }
+        configuredEntries.add(
+            SmartSidebarConfig.makeAppEntry(app.component.flattenToString(), app.userId)
+        )
+        currentResidentApps = currentResidentApps + app
+        view.updateResidentApps(currentResidentApps, scrollToBottom = true)
+        persistConfiguredEntries(currentUser)
+    }
+
+    private fun removeResidentApp(view: SidebarPanelView, app: SidebarApps.App) {
+        val currentUser = userId
+        val targetKey = SidebarApps.entryKey(app.userId, app.packageName)
+        ensureConfiguredSnapshot()
+
+        configuredEntries.removeAll { entryKeyOf(it, currentUser) == targetKey }
+        currentResidentApps = currentResidentApps.filterNot {
+            SidebarApps.entryKey(it.userId, it.packageName) == targetKey
+        }
+        view.updateResidentApps(currentResidentApps, scrollToBottom = false)
+        persistConfiguredEntries(currentUser)
+    }
+
+    private fun reorderResidentApps(reordered: List<SidebarApps.App>) {
+        val currentUser = userId
+        ensureConfiguredSnapshot()
+        currentResidentApps = reordered
+
+        val visibleKeys = reordered.mapTo(HashSet()) {
+            SidebarApps.entryKey(it.userId, it.packageName)
+        }
+        // Preserve any saved entries temporarily hidden (e.g. foreground app) while updating the
+        // order of all visible resident entries.
+        val preservedHidden = configuredEntries.filter { entryKeyOf(it, currentUser) !in visibleKeys }
+        configuredEntries = ArrayList<String>(reordered.size + preservedHidden.size).apply {
+            for (app in reordered) {
+                add(SmartSidebarConfig.makeAppEntry(app.component.flattenToString(), app.userId))
+            }
+            addAll(preservedHidden)
+        }
+        persistConfiguredEntries(currentUser)
+    }
+
+    private fun persistConfiguredEntries(targetUser: Int) {
+        val snapshot = ArrayList(configuredEntries)
+        worker.execute {
+            SmartSidebarConfig.setApps(context.contentResolver, targetUser, snapshot)
+        }
+    }
+
+    private fun setPanelFocusable(focusable: Boolean) {
+        val view = panel ?: return
+        val params = panelParams ?: return
+        val newFlags = if (focusable) {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        } else {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        if (newFlags == params.flags) return
+        params.flags = newFlags
+        params.softInputMode = if (focusable) {
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+        } else {
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
+        }
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to update panel focusability", e)
+        }
+    }
+
+    /**
+     * Smoothly ramps AOSP native SurfaceFlinger window blur (`FLAG_BLUR_BEHIND` +
+     * `blurBehindRadius`) in sync with the library open/close animation.
+     */
+    private fun setWindowBlurProgress(progress: Float) {
+        val view = panel ?: return
+        val params = panelParams ?: return
+        val clamped = progress.coerceIn(0f, 1f)
+        val maxBlurPx = (EXPANDED_WINDOW_BLUR_RADIUS_DP * context.resources.displayMetrics.density).toInt()
+        val targetPx = (maxBlurPx * clamped).toInt()
+        // Quantize intermediate frames to avoid flooding WindowManager IPC while still hitting exact endpoints.
+        if (targetPx != 0 && targetPx != maxBlurPx && kotlin.math.abs(targetPx - lastAppliedBlurPx) < 4) {
+            return
+        }
+        if (targetPx == lastAppliedBlurPx) return
+        lastAppliedBlurPx = targetPx
+
+        params.flags = if (targetPx > 0) {
+            params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+        } else {
+            params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+        }
+        try {
+            params.setBlurBehindRadius(targetPx)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Unable to set window blur radius", e)
+        }
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to update panel window blur", e)
+        }
     }
 
     private fun buildLayoutParams(): WindowManager.LayoutParams {
@@ -281,18 +523,10 @@ class SidebarController(private val context: Context) {
     // Launching
     // ------------------------------------------------------------------------------------
 
-    private fun openAppPicker() {
-        try {
-            context.startActivity(AppPickerActivity.intentFor(context, false))
-        } catch (e: Exception) {
-            Log.w(TAG, "Unable to open app picker", e)
-        }
-    }
-
     /** Debug entry point: opens the panel regardless of the environment checks. */
     fun forceOpen(left: Boolean) {
         lastOpenUptime = SystemClock.uptimeMillis()
-        show(left)
+        show(left, -1f)
     }
 
     /** Debug entry point: launches a package as a mini window by package name. */
@@ -329,6 +563,17 @@ class SidebarController(private val context: Context) {
         userId: Int,
         targetUser: Int = userId
     ) {
+        if (SmartSidebarConfig.isBlacklisted(
+                context.contentResolver, userId, component.packageName
+            )
+        ) {
+            reportError(
+                SmartSidebarContract.ERROR_NOT_ALLOWED,
+                "blacklisted ${component.packageName}"
+            )
+            toast(context.getString(R.string.launch_blacklisted))
+            return
+        }
         when (SmartSidebarConfig.getLaunchMode(context.contentResolver, userId)) {
             SmartSidebarConfig.LAUNCH_BUBBLE ->
                 if (AppLauncher.launchBubble(context, component.packageName, targetUser)) {
@@ -407,5 +652,6 @@ class SidebarController(private val context: Context) {
         private const val TAG = "SmartSidebar"
         private val DEBUG = Log.isLoggable(TAG, Log.DEBUG)
         private const val OPEN_DEBOUNCE_MS = 500L
+        private const val EXPANDED_WINDOW_BLUR_RADIUS_DP = 48
     }
 }

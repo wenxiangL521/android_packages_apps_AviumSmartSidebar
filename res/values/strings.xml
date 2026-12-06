@@ -6,6 +6,7 @@
     <string name="settings_title">Smart Multi-Window</string>
 
     <string name="launch_failed">Unable to open the app</string>
+    <string name="launch_blacklisted">This app is blacklisted from floating windows</string>
     <string name="split_unsupported">Split screen is not available in this scene</string>
 
     <string name="section_panel">Side panel</string>
@@ -30,7 +31,7 @@
     <string name="manage_apps_title">Apps in the panel</string>
     <string name="manage_apps_summary">Choose, remove and reorder the apps</string>
     <string name="blacklist_title">Blacklist</string>
-    <string name="blacklist_summary">Packages that never appear and never float</string>
+    <string name="blacklist_summary">Never shown in the sidebar or app library, and never floated</string>
 
     <string name="section_debug">Debug</string>
     <string name="test_mini_window_title">Open a mini window</string>
@@ -39,6 +40,7 @@
     <string name="value_dp">%1$d dp</string>
     <string name="value_ms">%1$d ms</string>
 
+    <string name="master_switch_title">Use Smart Multi-Window</string>
     <string name="master_switch_off">The master switch is off. Enable “Smart Multi-Window” first.</string>
     <string name="search_apps">Search apps</string>
     <string name="launch_mode_title">Launch mode</string>
@@ -48,6 +50,17 @@
     <string name="picker_selected">In the panel</string>
     <string name="picker_selected_count">In the panel (%1$d/%2$d)</string>
     <string name="picker_selected_overflow">In the panel (%1$d · first %2$d shown)</string>
+    <string name="picker_blacklist_selected_count">In blacklist (%1$d)</string>
     <string name="picker_more_apps">More apps</string>
     <string name="profile_clone">clone profile</string>
+    <string name="all_apps_title">All apps</string>
+    <string name="library_section_title">All floating apps</string>
+    <string name="library_edit_hint">Tap + to add, tap − to remove, or hold to reorder</string>
+    <string name="library_edit_button">Edit sidebar apps</string>
+    <string name="library_done_button">Done editing</string>
+    <string name="library_back_button">Back</string>
+    <string name="library_empty">No matching apps</string>
+    <string name="library_recent_title">Recently used</string>
+    <string name="library_search_results">Search results</string>
+    <string name="sidebar_limit_reached">You can pin up to %1$d apps in the sidebar</string>
 </resources>
