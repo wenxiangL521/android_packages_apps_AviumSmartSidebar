@@ -79,7 +79,7 @@
             android:name=".AppPickerActivity"
             android:exported="true"
             android:label="@string/manage_apps_title"
-            android:theme="@style/Theme.AviumSidebar.Blurred" />
+            android:theme="@style/Theme.AviumSidebar.Settings" />
 
         <activity
             android:name=".SidebarSettingsActivity"

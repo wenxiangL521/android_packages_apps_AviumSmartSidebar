@@ -2,18 +2,38 @@
 <!-- Copyright (C) 2026 The AviumUI Project
      Licensed under the Apache License, Version 2.0 (the "License"); -->
 <resources>
-    <string name="app_name">Smart Multi-Window</string>
-    <string name="settings_title">Smart Multi-Window</string>
+    <string name="app_name">Smart Sidebar</string>
+    <string name="settings_title">Smart Sidebar</string>
 
     <string name="launch_failed">Unable to open the app</string>
     <string name="launch_blacklisted">This app is blacklisted from floating windows</string>
     <string name="split_unsupported">Split screen is not available in this scene</string>
 
-    <string name="section_panel">Side panel</string>
+    <string name="master_switch_title">Use Smart Sidebar</string>
+    <string name="master_switch_summary">Swipe inward from the screen edge and pause to open the side panel</string>
+    <string name="master_switch_off">The master switch is off. Enable “Smart Sidebar” first.</string>
+
+    <string name="section_manage">Applications</string>
+    <string name="manage_apps_title">Sidebar apps</string>
+    <string name="manage_apps_summary">Add, remove and reorder pinned apps</string>
+    <string name="blacklist_title">App blacklist</string>
+    <string name="blacklist_summary">Never shown in the sidebar or app library, and never floated</string>
+    <string name="selected_count_badge">%1$d/%2$d</string>
+    <string name="blacklist_count_badge">%1$d blocked</string>
+
+    <string name="section_gesture">Gesture settings</string>
     <string name="side_title">Trigger edge</string>
     <string name="side_left">Left</string>
     <string name="side_right">Right</string>
     <string name="side_both">Both sides</string>
+    <string name="side_left_desc">Swipe inward from the left edge and pause to open</string>
+    <string name="side_right_desc">Swipe inward from the right edge and pause to open</string>
+    <string name="side_both_desc">Swipe inward from either left or right edge and pause to open</string>
+
+    <string name="gesture_preview_title">Trigger preview</string>
+    <string name="gesture_preview_summary_left">Swipe inward from the left edge and pause</string>
+    <string name="gesture_preview_summary_right">Swipe inward from the right edge and pause</string>
+    <string name="gesture_preview_summary_both">Swipe inward from either edge and pause</string>
 
     <string name="trigger_distance_title">Trigger distance</string>
     <string name="trigger_distance_summary">How far you have to swipe inwards from the edge</string>
@@ -21,37 +41,23 @@
     <string name="hold_delay_title">Hold delay</string>
     <string name="hold_delay_summary">How long the panel waits before it can be opened</string>
 
+    <string name="section_behavior">Display &amp; behavior</string>
     <string name="landscape_title">Enable in landscape</string>
     <string name="landscape_summary">Allow the side panel to be opened in landscape orientation</string>
 
-    <string name="animations_title">Animations</string>
-    <string name="animations_summary">Animate the panel when it opens</string>
+    <string name="animations_title">Panel animations</string>
+    <string name="animations_summary">Animate the panel when it opens or closes</string>
 
-    <string name="section_manage">Applications</string>
-    <string name="manage_apps_title">Apps in the panel</string>
-    <string name="manage_apps_summary">Choose, remove and reorder the apps</string>
-    <string name="blacklist_title">Blacklist</string>
-    <string name="blacklist_summary">Never shown in the sidebar or app library, and never floated</string>
-
-    <string name="section_debug">Debug</string>
-    <string name="test_mini_window_title">Open a mini window</string>
-    <string name="test_mini_window_summary">Launch the current app in a floating window</string>
+    <string name="gesture_footer_hint">A very short trigger distance or hold delay may interfere with the system edge back gesture.</string>
 
     <string name="value_dp">%1$d dp</string>
     <string name="value_ms">%1$d ms</string>
 
-    <string name="master_switch_title">Use Smart Multi-Window</string>
-    <string name="master_switch_off">The master switch is off. Enable “Smart Multi-Window” first.</string>
     <string name="search_apps">Search apps</string>
     <string name="launch_mode_title">Launch mode</string>
     <string name="launch_mode_mini_window">Mini window</string>
     <string name="launch_mode_bubble">Bubble</string>
     <string name="launch_mode_fullscreen">Full screen</string>
-    <string name="picker_selected">In the panel</string>
-    <string name="picker_selected_count">In the panel (%1$d/%2$d)</string>
-    <string name="picker_selected_overflow">In the panel (%1$d · first %2$d shown)</string>
-    <string name="picker_blacklist_selected_count">In blacklist (%1$d)</string>
-    <string name="picker_more_apps">More apps</string>
     <string name="profile_clone">clone profile</string>
     <string name="all_apps_title">All apps</string>
     <string name="library_section_title">All floating apps</string>

@@ -2,18 +2,38 @@
 <!-- Copyright (C) 2026 The AviumUI Project
      Licensed under the Apache License, Version 2.0 (the "License"); -->
 <resources>
-    <string name="app_name">智慧多窗</string>
-    <string name="settings_title">智慧多窗</string>
+    <string name="app_name">智能侧边栏</string>
+    <string name="settings_title">智能侧边栏</string>
 
     <string name="launch_failed">无法打开应用</string>
     <string name="launch_blacklisted">该应用在黑名单中，不允许以小窗打开</string>
     <string name="split_unsupported">当前场景不支持分屏</string>
 
-    <string name="section_panel">侧边栏</string>
+    <string name="master_switch_title">开启智能侧边栏</string>
+    <string name="master_switch_summary">从屏幕边缘向内滑动并停顿以呼出侧边栏</string>
+    <string name="master_switch_off">总开关未开启，请先打开「智能侧边栏」开关。</string>
+
+    <string name="section_manage">应用管理</string>
+    <string name="manage_apps_title">侧边栏应用</string>
+    <string name="manage_apps_summary">添加、移除与拖动排序</string>
+    <string name="blacklist_title">应用黑名单</string>
+    <string name="blacklist_summary">不会显示在侧边栏和应用库中，也不允许小窗</string>
+    <string name="selected_count_badge">%1$d/%2$d</string>
+    <string name="blacklist_count_badge">已屏蔽 %1$d 个</string>
+
+    <string name="section_gesture">手势设置</string>
     <string name="side_title">触发边缘</string>
     <string name="side_left">左侧</string>
     <string name="side_right">右侧</string>
     <string name="side_both">双侧</string>
+    <string name="side_left_desc">仅从屏幕左侧边缘向内滑动并停顿呼出</string>
+    <string name="side_right_desc">仅从屏幕右侧边缘向内滑动并停顿呼出</string>
+    <string name="side_both_desc">从屏幕左、右任意一侧边缘向内滑动并停顿呼出</string>
+
+    <string name="gesture_preview_title">手势触发预览</string>
+    <string name="gesture_preview_summary_left">从屏幕左侧向内轻滑并稍作停顿</string>
+    <string name="gesture_preview_summary_right">从屏幕右侧向内轻滑并稍作停顿</string>
+    <string name="gesture_preview_summary_both">从屏幕任意一侧向内轻滑并稍作停顿</string>
 
     <string name="trigger_distance_title">触发距离</string>
     <string name="trigger_distance_summary">从边缘向内滑动多远才能触发</string>
@@ -21,37 +41,23 @@
     <string name="hold_delay_title">停顿时间</string>
     <string name="hold_delay_summary">滑动后需要停顿多久才会打开面板</string>
 
+    <string name="section_behavior">显示与行为</string>
     <string name="landscape_title">横屏启用</string>
     <string name="landscape_summary">横屏时也允许打开侧边栏</string>
 
-    <string name="animations_title">动画</string>
-    <string name="animations_summary">打开面板时播放动画</string>
+    <string name="animations_title">面板动画</string>
+    <string name="animations_summary">打开或收起侧边栏时播放动效</string>
 
-    <string name="section_manage">应用</string>
-    <string name="manage_apps_title">侧边栏应用</string>
-    <string name="manage_apps_summary">添加、移除与排序</string>
-    <string name="blacklist_title">黑名单</string>
-    <string name="blacklist_summary">不会显示在侧边栏和应用库中，也不允许小窗</string>
-
-    <string name="section_debug">调试</string>
-    <string name="test_mini_window_title">打开小窗</string>
-    <string name="test_mini_window_summary">以悬浮小窗方式启动当前应用</string>
+    <string name="gesture_footer_hint">触发距离过小或停顿时间过短可能影响系统边缘返回手势</string>
 
     <string name="value_dp">%1$d dp</string>
     <string name="value_ms">%1$d 毫秒</string>
 
-    <string name="master_switch_title">开启智慧多窗</string>
-    <string name="master_switch_off">总开关未开启，请先打开「智慧多窗」开关。</string>
     <string name="search_apps">搜索应用</string>
     <string name="launch_mode_title">启动方式</string>
     <string name="launch_mode_mini_window">小窗</string>
     <string name="launch_mode_bubble">气泡</string>
     <string name="launch_mode_fullscreen">全屏</string>
-    <string name="picker_selected">侧边栏中</string>
-    <string name="picker_selected_count">侧边栏中 (%1$d/%2$d)</string>
-    <string name="picker_selected_overflow">侧边栏中 (%1$d · 仅展示前 %2$d 个)</string>
-    <string name="picker_blacklist_selected_count">黑名单中 (%1$d)</string>
-    <string name="picker_more_apps">更多应用</string>
     <string name="profile_clone">分身</string>
     <string name="all_apps_title">全部应用</string>
     <string name="library_section_title">全部小窗应用</string>

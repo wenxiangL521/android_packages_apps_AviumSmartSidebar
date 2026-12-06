@@ -2,21 +2,14 @@
 <!-- Copyright (C) 2026 The AviumUI Project
      Licensed under the Apache License, Version 2.0 (the "License"); -->
 <resources>
-    <!-- Translucent sheet used by the app picker so that the window blur behind shows through,
-         matching the quick settings shade / app drawer look. -->
-    <style name="Theme.AviumSidebar.Blurred" parent="@android:style/Theme.DeviceDefault.DayNight">
-        <item name="android:windowIsTranslucent">true</item>
-        <item name="android:windowBackground">@android:color/transparent</item>
-        <item name="android:backgroundDimEnabled">false</item>
-        <item name="android:windowNoTitle">true</item>
-        <item name="android:windowActionBar">false</item>
-    </style>
-
-    <!-- Panel surfaces: colours come from the DayNight theme at runtime, like the AviumUI app
-         pickers do (theme.resolveAttribute(android.R.attr.colorBackground / textColorPrimary)). -->
+    <!-- Panel surfaces: colours come from the DayNight theme at runtime. -->
     <style name="Theme.AviumSidebar.Panel" parent="@android:style/Theme.DeviceDefault.DayNight" />
 
-    <!-- Settings page: inherits SettingsLib's SubSettingsBase so it matches System Settings and
-         FeatureSettings (Material 3 Expressive collapsing toolbar, dynamic colours & cards). -->
-    <style name="Theme.AviumSidebar.Settings" parent="Theme.SubSettingsBase" />
+    <!-- Edge-to-edge Material 3 Expressive Compose settings & app selector host theme. -->
+    <style name="Theme.AviumSidebar.Settings" parent="@android:style/Theme.DeviceDefault.Settings">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>
